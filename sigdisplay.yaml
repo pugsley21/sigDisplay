@@ -75,6 +75,19 @@ globals:
   - id: last_bl_target
     type: float
     initial_value: '-1'
+  # Settings page
+  - id: last_touch_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: settings_return_page   # page to go back to when settings close
+    type: int
+    initial_value: '0'
+  - id: wifi_done_ms           # WiFi setup finished: restart at this time
+    type: uint32_t
+    initial_value: '0'
+  - id: wifi_down_since
+    type: uint32_t
+    initial_value: '0'
 
 time:
   - platform: sntp
@@ -134,6 +147,8 @@ script:
           sigui::soc_bars.create(O(id(ba_chart)), 440, 152, 24, 1, up1, 1.0f, 0.7f, 0.15f, true);
           sigui::week_solar_bars.create(O(id(wk_chart)), 440, 156, 7, 1, up1, 1.0f, 0.34f, 0.14f, true);
           sigui::week_use_bars.create(O(id(wk_chart)), 440, 156, 7, 1, up1, 1.0f, 0.34f, 0.52f, false);
+          static const bool up3[3] = {false, false, false};
+          sigui::car_bars.create(O(id(ca_chart)), 440, 138, 24, 3, up3, 1.0f, 0.7f, 0.15f, true);
           sigui::ui_ready = true;
           #undef O
       - script.execute: apply_theme
@@ -150,7 +165,8 @@ script:
           const sigui::Palette p = sigui::palette(id(dark_mode));
 
           // Page backgrounds
-          lv_obj_t *pages[] = {O(id(live_bg)), O(id(pw_bg)), O(id(so_bg)), O(id(ba_bg)), O(id(wk_bg))};
+          lv_obj_t *pages[] = {O(id(live_bg)), O(id(pw_bg)), O(id(so_bg)), O(id(ba_bg)), O(id(ca_bg)), O(id(wk_bg)),
+                               O(id(st_bg)), O(id(wf_bg))};
           for (lv_obj_t *o : pages) {
             sigui::bg(o, p.bg);
             sigui::bg(lv_obj_get_screen(o), p.bg);
@@ -249,7 +265,42 @@ script:
           sigui::soc_bars.set_colors(batt_col, p.line);
           sigui::week_solar_bars.set_colors(solar_col, p.line);
           sigui::week_use_bars.set_colors(home_col, p.line);
+
+          // Car today
+          const uint32_t car_cols[3] = {p.solar, p.batt, p.grid};
+          sigui::car_bars.set_colors(car_cols, p.line);
+          sigui::fg(O(id(ca_total)), p.ev);
+          sigui::fg(O(id(ca_share)), p.solar);
+          sigui::fg(O(id(ca_l0)), p.solar);
+          sigui::fg(O(id(ca_l1)), p.batt);
+          sigui::fg(O(id(ca_l2)), p.grid);
+          lv_obj_t *car_caps[] = {O(id(ca_cap)), O(id(ca_h0)), O(id(ca_h6)), O(id(ca_h12)), O(id(ca_h18)), O(id(ca_h24))};
+          for (lv_obj_t *c : car_caps)
+            sigui::fg(c, p.caption);
+
+          // Settings and WiFi setup
+          lv_obj_t *st_caps[] = {O(id(st_c0)), O(id(st_c1)), O(id(st_c2)), O(id(st_c3)), O(id(st_c4)), O(id(st_c5)),
+                                 O(id(st_c6)), O(id(st_c7)), O(id(st_c8)), O(id(st_c9)), O(id(st_c10)), O(id(st_c11)),
+                                 O(id(st_ver))};
+          for (lv_obj_t *c : st_caps)
+            sigui::fg(c, p.caption);
+          lv_obj_t *st_vals[] = {O(id(st_v_from)), O(id(st_v_to)), O(id(st_v_day)), O(id(st_v_nite)),
+                                 O(id(st_v_ssid)), O(id(st_v_ip)), O(id(st_v_sig)),
+                                 O(id(wf_t1)), O(id(wf_t2)), O(id(wf_t3))};
+          for (lv_obj_t *v : st_vals)
+            sigui::fg(v, p.text);
+          lv_obj_t *buttons[] = {O(id(st_b_theme)), O(id(st_b_dim)), O(id(st_b_from_m)), O(id(st_b_from_p)),
+                                 O(id(st_b_to_m)), O(id(st_b_to_p)), O(id(st_b_day_m)), O(id(st_b_day_p)),
+                                 O(id(st_b_nite_m)), O(id(st_b_nite_p)), O(id(st_b_mode)), O(id(st_b_cycle)),
+                                 O(id(st_b_car)), O(id(st_b_wifi)), O(id(st_b_done)), O(id(wf_b_cancel))};
+          for (lv_obj_t *b : buttons) {
+            sigui::bg(b, p.node_bg);
+            sigui::border(b, p.line);
+            lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(p.text), 0);
+          }
+          sigui::fg(O(id(wf_status)), p.brand);
           #undef O
+      - script.execute: update_settings
       - script.execute: update_temps
 
   # Redraws the four history screens from the stored history
@@ -272,6 +323,11 @@ script:
 
           lv_obj_t *days[7] = {O(id(wk_d0)), O(id(wk_d1)), O(id(wk_d2)), O(id(wk_d3)), O(id(wk_d4)), O(id(wk_d5)), O(id(wk_d6))};
           sigui::refresh_week(sigui::week_solar_bars, sigui::week_use_bars, sigui::history, O(id(wk_self)), O(id(wk_best)), days);
+
+          // Car today: in the rotation only with a charger (or in EV demo mode)
+          id(page_car)->skip = !(id(sigen_hub)->has_ev_charger() || sigui::ev_demo);
+          lv_obj_t *car[5] = {O(id(ca_l0)), O(id(ca_l1)), O(id(ca_l2)), O(id(ca_total)), O(id(ca_share))};
+          sigui::refresh_car(sigui::car_bars, sigui::history, car);
           #undef O
 
   # EV node on the live screen: shown only when a charger is found (or in demo mode)
@@ -282,8 +338,12 @@ script:
             return;
           #define O(x) ((lv_obj_t *) (x))
           auto *hub = id(sigen_hub);
-          const sigui::EvView ev = sigui::ev_view(sigui::ev_demo, hub->has_ev_charger(), hub->get_ev_state(),
-                                                  hub->get_ev_power(), hub->get_ev_vehicle_soc());
+          sigui::EvView ev = sigui::ev_view(sigui::ev_demo, hub->has_ev_charger(), hub->get_ev_state(),
+                                            hub->get_ev_power(), hub->get_ev_vehicle_soc());
+          // "When plugged in": hide the car while nothing is connected
+          if (!sigui::ev_demo && id(car_node_mode).active_index().value_or(0) == 1 &&
+              !(ev.state == 2 || ev.state == 3 || ev.state == 4))
+            ev.show = false;
           lv_obj_t *parts[] = {id(line_e)->obj, O(id(node_e)), O(id(lbl_ev)), O(id(cap_ev))};
           for (lv_obj_t *o : parts) {
             if (ev.show)
@@ -358,7 +418,128 @@ script:
             call.perform();
           }
 
-  # Long press: switch between dark and light
+  # ---------- Settings page ----------
+  - id: open_settings
+    then:
+      - lambda: |-
+          id(settings_return_page) = (int) id(lvgl_comp)->get_current_page();
+          id(last_touch_ms) = millis();
+      - script.execute: update_settings
+      - lvgl.page.show:
+          id: page_settings
+          animation: FADE_IN
+          time: 150ms
+
+  - id: close_settings
+    then:
+      - lambda: |-
+          id(lvgl_comp)->show_page((size_t) id(settings_return_page), LV_SCR_LOAD_ANIM_FADE_IN, 150);
+          id(last_page_change_ms) = millis();
+
+  # Fills in the values on the settings page
+  - id: update_settings
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          #define O(x) ((lv_obj_t *) (x))
+          char buf[48];
+          lv_label_set_text(lv_obj_get_child(O(id(st_b_theme)), 0), id(dark_mode) ? "DARK" : "LIGHT");
+          lv_label_set_text(lv_obj_get_child(O(id(st_b_dim)), 0), id(night_dimming).state ? "ON" : "OFF");
+          snprintf(buf, sizeof(buf), "%02d:%02d", id(night_start).hour, id(night_start).minute);
+          lv_label_set_text(O(id(st_v_from)), buf);
+          snprintf(buf, sizeof(buf), "%02d:%02d", id(night_end).hour, id(night_end).minute);
+          lv_label_set_text(O(id(st_v_to)), buf);
+          snprintf(buf, sizeof(buf), "%.0f%%", id(day_brightness).state);
+          lv_label_set_text(O(id(st_v_day)), buf);
+          snprintf(buf, sizeof(buf), "%.0f%%", id(night_brightness).state);
+          lv_label_set_text(O(id(st_v_nite)), buf);
+          static const char *const modes[] = {"BY TAP", "CYCLE", "LIVE ONLY"};
+          lv_label_set_text(lv_obj_get_child(O(id(st_b_mode)), 0),
+                            modes[std::min<size_t>(id(screen_mode).active_index().value_or(0), 2)]);
+          static const char *const cycles[] = {"10 S", "20 S", "30 S", "60 S"};
+          lv_label_set_text(lv_obj_get_child(O(id(st_b_cycle)), 0),
+                            cycles[std::min<size_t>(id(cycle_interval).active_index().value_or(1), 3)]);
+          lv_label_set_text(lv_obj_get_child(O(id(st_b_car)), 0),
+                            id(car_node_mode).active_index().value_or(0) == 1 ? "PLUGGED IN" : "ALWAYS");
+
+          // WiFi details, straight from the WiFi component
+          auto *w = wifi::global_wifi_component;
+          if (w->is_connected()) {
+            std::array<char, wifi::SSID_BUFFER_SIZE> ssid{};
+            w->wifi_ssid_to(ssid);
+            lv_label_set_text(O(id(st_v_ssid)), ssid[0] ? ssid.data() : "-");
+            char ip[network::IP_ADDRESS_BUFFER_SIZE];
+            w->get_ip_addresses()[0].str_to(ip);
+            lv_label_set_text(O(id(st_v_ip)), ip);
+            const int rssi = w->wifi_rssi();
+            const char *q = rssi >= -60 ? "GOOD" : (rssi >= -70 ? "OK" : "WEAK");
+            snprintf(buf, sizeof(buf), "%d dBm  %s", rssi, q);
+            lv_label_set_text(O(id(st_v_sig)), buf);
+          } else {
+            lv_label_set_text(O(id(st_v_ssid)), "NOT CONNECTED");
+            lv_label_set_text(O(id(st_v_ip)), "-");
+            lv_label_set_text(O(id(st_v_sig)), "-");
+          }
+          #undef O
+
+  # Moves a night time by delta minutes (30 min steps, wraps round midnight)
+  - id: adjust_night_time
+    parameters:
+      which: int     # 0 = starts, 1 = ends
+      delta: int
+    then:
+      - lambda: |-
+          datetime::TimeEntity *t = which == 0 ? id(night_start) : id(night_end);
+          int m = (t->hour * 60 + t->minute) / 30 * 30 + delta;
+          m = ((m % 1440) + 1440) % 1440;
+          auto call = t->make_call();
+          call.set_time(m / 60, m % 60, 0);
+          call.perform();
+          id(last_touch_ms) = millis();
+      - script.execute: update_settings
+
+  # ---------- WiFi change ----------
+  # Starts the setup hotspot with a new random password and shows the QR code to join it
+  - id: start_wifi_change
+    then:
+      - lambda: |-
+          #define O(x) ((lv_obj_t *) (x))
+          std::array<char, wifi::SSID_BUFFER_SIZE> ssid{};
+          if (wifi::global_wifi_component->is_connected())
+            wifi::global_wifi_component->wifi_ssid_to(ssid);
+          const std::string qr = sigui::start_wifi_setup(ssid.data());
+          lv_qrcode_update(O(id(wf_qr)), qr.c_str(), qr.size());
+          char buf[160];
+          snprintf(buf, sizeof(buf), "No camera? Join %s with password %s, then open 192.168.4.1",
+                   sigui::SETUP_SSID, sigui::wifi_setup.password);
+          lv_label_set_text(O(id(wf_t3)), buf);
+          lv_label_set_text(O(id(wf_status)), "WAITING FOR YOUR PHONE");
+          id(wifi_done_ms) = 0;
+          id(wifi_down_since) = 0;
+          #undef O
+      - lvgl.page.show:
+          id: page_wifi
+          animation: FADE_IN
+          time: 150ms
+
+  # Long press: settings (long press again or DONE to close)
+  - id: long_press
+    then:
+      - if:
+          condition:
+            lvgl.page.is_showing: page_settings
+          then:
+            - script.execute: close_settings
+          else:
+            - if:
+                condition:
+                  lvgl.page.is_showing: page_wifi
+                then: []
+                else:
+                  - script.execute: open_settings
+
+  # Dark / light (settings page and Home Assistant)
   - id: toggle_theme
     then:
       - lambda: |-
@@ -419,11 +600,27 @@ switch:
     turn_on_action:
       - lambda: 'sigui::ev_demo = true;'
       - script.execute: update_ev
+      - script.execute: refresh_charts
     turn_off_action:
       - lambda: 'sigui::ev_demo = false;'
       - script.execute: update_ev
+      - script.execute: refresh_charts
 
 select:
+  - platform: template
+    name: "Car on live screen"
+    id: car_node_mode
+    icon: mdi:car-electric
+    entity_category: config
+    options:
+      - "Always"
+      - "When plugged in"
+    initial_option: "Always"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: update_ev
+      - script.execute: update_settings
   - platform: template
     name: "Screen mode"
     id: screen_mode
@@ -575,7 +772,7 @@ interval:
           auto *hub = id(sigen_hub);
           const sigui::EvView ev = sigui::ev_view(sigui::ev_demo, hub->has_ev_charger(), hub->get_ev_state(),
                                                   hub->get_ev_power(), hub->get_ev_vehicle_soc());
-          const float evp = ev.show ? val(ev.power) : 0.0f;
+          const float evp = (ev.show && !lv_obj_has_flag((lv_obj_t *) id(node_e), LV_OBJ_FLAG_HIDDEN)) ? val(ev.power) : 0.0f;
 
           // +1 = node towards junction, -1 = junction towards node, 0 = no flow
           int dir[5];
@@ -626,6 +823,64 @@ interval:
     then:
       - script.execute: update_ev
 
+  # Settings: refresh values, close after a minute without a touch
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            lvgl.page.is_showing: page_settings
+          then:
+            - script.execute: update_settings
+            - if:
+                condition:
+                  lambda: 'return millis() - id(last_touch_ms) > 60000;'
+                then:
+                  - script.execute: close_settings
+
+  # WiFi setup: restart once the display is on the new network, or after 10 minutes
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto &ws = sigui::wifi_setup;
+          if (!ws.active)
+            return;
+          #define O(x) ((lv_obj_t *) (x))
+          const uint32_t now = millis();
+          if (id(wifi_done_ms) != 0) {
+            if ((int32_t) (now - id(wifi_done_ms)) >= 0)
+              App.safe_reboot();
+            return;
+          }
+          auto *w = wifi::global_wifi_component;
+          const bool conn = w->is_connected();
+          if (!conn) {
+            if (id(wifi_down_since) == 0)
+              id(wifi_down_since) = now;
+            if (now - id(wifi_down_since) > 3000)
+              ws.saw_disconnect = true;
+          } else {
+            id(wifi_down_since) = 0;
+          }
+          std::array<char, wifi::SSID_BUFFER_SIZE> ssid{};
+          if (conn)
+            w->wifi_ssid_to(ssid);
+          char buf[96];
+          if (conn && ssid[0] && (ws.saw_disconnect || ws.start_ssid != ssid.data())) {
+            snprintf(buf, sizeof(buf), "CONNECTED TO %s - RESTARTING", ssid.data());
+            lv_label_set_text(O(id(wf_status)), buf);
+            id(wifi_done_ms) = now + 4000;
+          } else if (now - ws.started_ms > 600000) {
+            lv_label_set_text(O(id(wf_status)), "TIMED OUT - RESTARTING");
+            id(wifi_done_ms) = now + 3000;
+          } else if (!conn && ws.saw_disconnect) {
+            lv_label_set_text(O(id(wf_status)), "CONNECTING TO THE NEW NETWORK...");
+          } else {
+            const uint32_t left = (600000 - (now - ws.started_ms)) / 1000;
+            snprintf(buf, sizeof(buf), "WAITING FOR YOUR PHONE  (%u:%02u)", (unsigned) (left / 60), (unsigned) (left % 60));
+            lv_label_set_text(O(id(wf_status)), buf);
+          }
+          #undef O
+
   # Night dimming check
   - interval: 10s
     then:
@@ -638,6 +893,8 @@ interval:
           condition:
             lambda: |-
               if (id(screen_mode).active_index().value_or(0) != 1)
+                return false;
+              if (id(page_settings)->is_showing() || id(page_wifi)->is_showing())
                 return false;
               static const uint32_t secs[] = {10, 20, 30, 60};
               const size_t idx = std::min<size_t>(id(cycle_interval).active_index().value_or(1), 3);
@@ -1004,6 +1261,7 @@ touchscreen:
     on_touch:
       - lambda: |-
           id(touch_start_ms) = millis();
+          id(last_touch_ms) = millis();
           // At night a touch first wakes the screen for 30 s; touches while awake keep it awake
           const bool awake = (int32_t) (id(wake_until_ms) - millis()) > 0;
           if (id(dimmed))
@@ -1011,7 +1269,7 @@ touchscreen:
           if (id(dimmed) || awake)
             id(wake_until_ms) = millis() + 30000;
       - script.execute: apply_brightness
-    # Tap = next screen, long press (0.8 s) = dark / light. A touch that only woke the screen does neither.
+    # Tap = next screen, long press (0.8 s) = settings. A touch that only woke the screen does neither.
     on_release:
       - if:
           condition:
@@ -1023,11 +1281,17 @@ touchscreen:
                 condition:
                   lambda: 'return millis() - id(touch_start_ms) >= 800;'
                 then:
-                  - script.execute: toggle_theme
+                  - script.execute: long_press
                 else:
-                  - script.execute: next_screen
+                  # Taps on the settings and WiFi pages belong to their buttons
+                  - if:
+                      condition:
+                        lambda: 'return !id(page_settings)->is_showing() && !id(page_wifi)->is_showing();'
+                      then:
+                        - script.execute: next_screen
 
 lvgl:
+  id: lvgl_comp
   displays: my_display
   touchscreens: touch
   rotation: 180
@@ -1576,6 +1840,56 @@ lvgl:
               - label: { id: ba_h24, x: 448, y: 246, width: 30, text_align: CENTER, text: "24", text_color: 0x808080, text_font: montserrat_14 }
 
     # =====================================================================================
+    # CAR TODAY - charging by hour, split by where the energy came from.
+    # Only in the rotation when an EV charger is found (see refresh_charts).
+    # =====================================================================================
+    - id: page_car
+      skip: true
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - CAR TODAY"
+        - script.execute: refresh_charts
+      widgets:
+        - obj:
+            id: ca_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: ca_total, x: 10,  y: 32, text: "-- kWh", text_color: 0xBA68C8, text_font: montserrat_24 }
+              - label: { id: ca_cap,   x: 10,  y: 60, text: "CHARGED TODAY", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ca_share, x: 250, y: 32, width: 220, text_align: RIGHT, text: "", text_color: 0xFFC107, text_font: montserrat_24 }
+              - label: { id: ca_l0, x: 10,  y: 82, width: 150, text: "SOLAR --",   text_color: 0xFFC107, text_font: montserrat_14 }
+              - label: { id: ca_l1, x: 165, y: 82, width: 150, text: "BATTERY --", text_color: 0x66BB6A, text_font: montserrat_14 }
+              - label: { id: ca_l2, x: 320, y: 82, width: 150, text: "GRID --",    text_color: 0x42A5F5, text_font: montserrat_14 }
+              - obj:
+                  id: ca_chart
+                  x: 30
+                  y: 104
+                  width: 440
+                  height: 138
+                  bg_opa: TRANSP
+                  border_width: 0
+                  radius: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - label: { id: ca_h0,  x: 15,  y: 246, width: 30, text_align: CENTER, text: "00", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ca_h6,  x: 125, y: 246, width: 30, text_align: CENTER, text: "06", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ca_h12, x: 235, y: 246, width: 30, text_align: CENTER, text: "12", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ca_h18, x: 345, y: 246, width: 30, text_align: CENTER, text: "18", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ca_h24, x: 448, y: 246, width: 30, text_align: CENTER, text: "24", text_color: 0x808080, text_font: montserrat_14 }
+
+    # =====================================================================================
     # LAST 7 DAYS - solar against use, best day, self-supply share
     # =====================================================================================
     - id: page_week
@@ -1623,3 +1937,374 @@ lvgl:
               - label: { id: wk_d4, x: 282, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
               - label: { id: wk_d5, x: 345, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
               - label: { id: wk_d6, x: 408, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+
+    # =====================================================================================
+    # SETTINGS - long press from any screen. Not in the rotation.
+    # =====================================================================================
+    - id: page_settings
+      skip: true
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - SETTINGS"
+      widgets:
+        - obj:
+            id: st_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: st_c0, x: 8, y: 37, text: "THEME", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_theme
+                  x: 120
+                  y: 30
+                  width: 112
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "DARK", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: toggle_theme
+                    - lambda: 'id(last_touch_ms) = millis();'
+              - label: { id: st_c1, x: 8, y: 71, text: "DIMMING", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_dim
+                  x: 120
+                  y: 64
+                  width: 112
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "ON", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - switch.toggle: night_dimming
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c2, x: 8, y: 105, text: "NIGHT FROM", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_from_m
+                  x: 108
+                  y: 98
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: { id: adjust_night_time, which: 0, delta: -30 }
+              - label: { id: st_v_from, x: 140, y: 105, width: 60, text_align: CENTER, text: "", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - button:
+                  id: st_b_from_p
+                  x: 200
+                  y: 98
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "+", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: { id: adjust_night_time, which: 0, delta: 30 }
+              - label: { id: st_c3, x: 8, y: 139, text: "NIGHT TO", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_to_m
+                  x: 108
+                  y: 132
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: { id: adjust_night_time, which: 1, delta: -30 }
+              - label: { id: st_v_to, x: 140, y: 139, width: 60, text_align: CENTER, text: "", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - button:
+                  id: st_b_to_p
+                  x: 200
+                  y: 132
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "+", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: { id: adjust_night_time, which: 1, delta: 30 }
+              - label: { id: st_c4, x: 8, y: 173, text: "DAY LEVEL", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_day_m
+                  x: 108
+                  y: 166
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - number.decrement: { id: day_brightness, cycle: false }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_v_day, x: 140, y: 173, width: 60, text_align: CENTER, text: "", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - button:
+                  id: st_b_day_p
+                  x: 200
+                  y: 166
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "+", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - number.increment: { id: day_brightness, cycle: false }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c5, x: 8, y: 207, text: "NIGHT LEVEL", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_nite_m
+                  x: 108
+                  y: 200
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - number.decrement: { id: night_brightness, cycle: false }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_v_nite, x: 140, y: 207, width: 60, text_align: CENTER, text: "", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - button:
+                  id: st_b_nite_p
+                  x: 200
+                  y: 200
+                  width: 32
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "+", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - number.increment: { id: night_brightness, cycle: false }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c6, x: 248, y: 37, text: "SCREENS", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_mode
+                  x: 350
+                  y: 30
+                  width: 122
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "BY TAP", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - select.next: { id: screen_mode, cycle: true }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c7, x: 248, y: 71, text: "CYCLE", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_cycle
+                  x: 350
+                  y: 64
+                  width: 122
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "20 S", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - select.next: { id: cycle_interval, cycle: true }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c8, x: 248, y: 105, text: "CAR", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_car
+                  x: 350
+                  y: 98
+                  width: 122
+                  height: 30
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "ALWAYS", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - select.next: { id: car_node_mode, cycle: true }
+                    - lambda: 'id(last_touch_ms) = millis();'
+                    - script.execute: update_settings
+              - label: { id: st_c9, x: 248, y: 139, text: "WIFI", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: st_v_ssid, x: 310, y: 139, width: 162, text_align: RIGHT, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - label: { id: st_c10, x: 248, y: 173, text: "ADDRESS", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: st_v_ip, x: 330, y: 173, width: 142, text_align: RIGHT, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - label: { id: st_c11, x: 248, y: 207, text: "SIGNAL", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: st_v_sig, x: 330, y: 207, width: 142, text_align: RIGHT, text: "-", text_color: 0xE0E0E0, text_font: montserrat_14, long_mode: DOT }
+              - label: { id: st_ver, x: 8, y: 244, text: "HOLD TO CLOSE", text_color: 0x808080, text_font: montserrat_14 }
+              - button:
+                  id: st_b_wifi
+                  x: 248
+                  y: 236
+                  width: 120
+                  height: 32
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "CHANGE WIFI", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: start_wifi_change
+              - button:
+                  id: st_b_done
+                  x: 376
+                  y: 236
+                  width: 96
+                  height: 32
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "DONE", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - script.execute: close_settings
+
+    # =====================================================================================
+    # WIFI SETUP - shown by CHANGE WIFI on the settings page. Not in the rotation.
+    # =====================================================================================
+    - id: page_wifi
+      skip: true
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - WIFI SETUP"
+      widgets:
+        - obj:
+            id: wf_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              # QR code on white, whatever the theme, so phones can read it
+              - obj:
+                  id: wf_qr_bg
+                  x: 16
+                  y: 38
+                  width: 186
+                  height: 186
+                  radius: 8
+                  bg_color: 0xFFFFFF
+                  bg_opa: COVER
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - qrcode:
+                  id: wf_qr
+                  x: 34
+                  y: 56
+                  size: 150
+                  dark_color: 0x000000
+                  light_color: 0xFFFFFF
+                  text: "sigDisplay"
+              - label: { id: wf_t1, x: 216, y: 38,  width: 256, long_mode: WRAP, text: "1. Scan the code with your phone camera to join the setup hotspot.", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: wf_t2, x: 216, y: 98,  width: 256, long_mode: WRAP, text: "2. Choose your WiFi network in the page that opens. The display restarts on the new network.", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: wf_t3, x: 216, y: 168, width: 256, long_mode: WRAP, text: "", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: wf_status, x: 16, y: 236, width: 340, long_mode: DOT, text: "", text_color: 0xFFB000, text_font: montserrat_14 }
+              - button:
+                  id: wf_b_cancel
+                  x: 372
+                  y: 230
+                  width: 100
+                  height: 34
+                  radius: 6
+                  pad_all: 0
+                  bg_color: 0x111111
+                  border_width: 1
+                  border_color: 0x303030
+                  shadow_width: 0
+                  widgets:
+                    - label: { align: CENTER, text: "CANCEL", text_color: 0xE0E0E0, text_font: montserrat_14 }
+                  on_click:
+                    - lvgl.label.update: { id: wf_status, text: "CANCELLED - RESTARTING" }
+                    - delay: 1s
+                    - lambda: 'App.safe_reboot();'
