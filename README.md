@@ -79,7 +79,9 @@ The board comes in three versions. Choose the **C** (capacitive touch) option. T
 
 ## Installation
 
-1. **Copy the files** into your ESPHome config folder (the folder that holds your other device YAML files, `/config/esphome/` on Home Assistant OS):
+Use a [release](https://github.com/pugsley21/sigDisplay/releases) rather than the latest `main` branch: releases are tested on real hardware, while `main` may contain work in progress.
+
+1. **Copy the files** from the release into your ESPHome config folder (the folder that holds your other device YAML files, `/config/esphome/` on Home Assistant OS):
 
    ```
    esphome/
@@ -107,6 +109,18 @@ The board comes in three versions. Choose the **C** (capacitive touch) option. T
    If the board is not detected, hold **BOOT**, tap **RST**, then release BOOT.
 
 5. After that, all updates go over the air.
+
+### Optional: pull the `sigen` component straight from GitHub
+
+Instead of copying the `components/` folder, you can let ESPHome download the `sigen` component from this repository, pinned to a release. In `sigdisplay.yaml`, replace the `external_components:` block with:
+
+```yaml
+external_components:
+  - source: github://pugsley21/sigDisplay@v1.0.0
+    components: [sigen]
+```
+
+You still need `sigdisplay.yaml` and `sigdisplay_ui.h` in your ESPHome folder. To upgrade later, change the version tag and install again; your build only changes when you change the tag.
 
 ## Configuration
 
