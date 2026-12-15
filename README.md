@@ -167,7 +167,7 @@ Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
 ## Beta testing
 
-New features are tested in the [`beta` branch](https://github.com/pugsley21/sigDisplay/tree/beta) and published as pre-releases before they reach a normal release. The current beta adds **EV charger support** (Sigenergy AC and DC chargers), **battery and inverter temperatures** and **night dimming**. If you would like to help test it, especially with a Sigenergy EV charger, see the [beta README](https://github.com/pugsley21/sigDisplay/tree/beta#ev-chargers-beta). Everyone else should stay on the latest normal release.
+New features are tested in the [`beta` branch](https://github.com/pugsley21/sigDisplay/tree/beta) and published as pre-releases before they reach a normal release. The current beta adds **EV charger support** (Sigenergy AC and DC chargers) with a **Car today** screen, **battery and inverter temperatures**, **night dimming**, an **on-screen settings page** and **WiFi changes by QR code**. If you would like to help test it, especially with a Sigenergy EV charger, see the [beta README](https://github.com/pugsley21/sigDisplay/tree/beta#ev-chargers-beta). Everyone else should stay on the latest normal release.
 
 ## Roadmap
 
