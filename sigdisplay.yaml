@@ -90,6 +90,7 @@ font:
       - "\U000F0D3E"   # transmission-tower
       - "\U000F02DC"   # home
       - "\U000F0079"   # battery
+      - "\U000F0B6C"   # car-electric
 
 sigen:
   id: sigen_hub
@@ -98,6 +99,10 @@ sigen:
   unit_id: 247
   update_interval: 2s
   register_type: input
+  # EV chargers (Sigenergy AC EVAC and DC charger) are found automatically.
+  # ev_charger: false           # turn the search off
+  # ac_charger_device_id: 2     # or skip the search and give the Modbus device IDs
+  # dc_charger_device_id: 1
 
 script:
   # One-time UI setup after boot: history, charts, theme
@@ -107,9 +112,9 @@ script:
           #define O(x) ((lv_obj_t *) (x))
           sigui::history.begin();
 
-          static const bool power_down[6] = {false, false, false, true, true, true};
+          static const bool power_down[7] = {false, false, false, true, true, true, true};
           static const bool up1[1] = {false};
-          sigui::power_bars.create(O(id(pw_chart)), 440, 170, 24, 6, power_down, 0.5f, 0.7f, 0.15f, true);
+          sigui::power_bars.create(O(id(pw_chart)), 440, 170, 24, 7, power_down, 0.5f, 0.7f, 0.15f, true);
           sigui::solar_yday_bars.create(O(id(so_chart)), 440, 158, 24, 1, up1, 1.0f, 0.78f, 0.11f, true);
           sigui::solar_today_bars.create(O(id(so_chart)), 440, 158, 24, 1, up1, 1.0f, 0.5f, 0.25f, false);
           sigui::soc_bars.create(O(id(ba_chart)), 440, 152, 24, 1, up1, 1.0f, 0.7f, 0.15f, true);
@@ -145,7 +150,7 @@ script:
 
           // Live screen: lines and junction
           // line widgets are wrapped by ESPHome (LvLineType) - the LVGL object is ->obj
-          lv_obj_t *lines[] = {id(line_s)->obj, id(line_g)->obj, id(line_b)->obj, id(line_h)->obj};
+          lv_obj_t *lines[] = {id(line_s)->obj, id(line_g)->obj, id(line_b)->obj, id(line_h)->obj, id(line_e)->obj};
           for (lv_obj_t *l : lines)
             sigui::line_col(l, p.line);
           sigui::bg(O(id(junction)), p.junc);
@@ -157,6 +162,7 @@ script:
             {O(id(node_g)), O(id(icon_g)), p.grid},
             {O(id(node_h)), O(id(icon_h)), p.home},
             {O(id(node_b)), O(id(icon_b)), p.batt},
+            {O(id(node_e)), O(id(icon_e)), p.ev},
           };
           for (auto &n : nodes) {
             sigui::bg(n.node, p.node_bg);
@@ -169,6 +175,8 @@ script:
           sigui::fg(O(id(lbl_grid)), p.grid);
           sigui::fg(O(id(lbl_home)), p.home);
           sigui::fg(O(id(lbl_bat_soc)), p.batt);
+          sigui::fg(O(id(lbl_ev)), p.ev);
+          sigui::fg(O(id(lbl_ev_soc)), p.ev);
 
           // Live screen: flow dots
           struct DotSet { lv_obj_t *d[3]; uint32_t c; };
@@ -177,6 +185,7 @@ script:
             {{O(id(dot_g0)), O(id(dot_g1)), O(id(dot_g2))}, p.grid},
             {{O(id(dot_b0)), O(id(dot_b1)), O(id(dot_b2))}, p.batt},
             {{O(id(dot_h0)), O(id(dot_h1)), O(id(dot_h2))}, p.home},
+            {{O(id(dot_e0)), O(id(dot_e1)), O(id(dot_e2))}, p.ev},
           };
           for (auto &s : dots)
             for (lv_obj_t *d : s.d)
@@ -184,7 +193,7 @@ script:
 
           // Captions on every screen
           lv_obj_t *caps[] = {
-            O(id(cap_solar)), O(id(lbl_grid_cap)), O(id(cap_home)), O(id(lbl_bat_pwr)), O(id(lbl_bat_eta)),
+            O(id(cap_solar)), O(id(lbl_grid_cap)), O(id(cap_home)), O(id(cap_ev)), O(id(lbl_bat_pwr)), O(id(lbl_bat_eta)),
             O(id(pw_in)), O(id(pw_out)), O(id(pw_h0)), O(id(pw_h6)), O(id(pw_h12)), O(id(pw_h18)), O(id(pw_h24)),
             O(id(so_cap)), O(id(so_vs)), O(id(so_leg)), O(id(so_h0)), O(id(so_h6)), O(id(so_h12)), O(id(so_h18)), O(id(so_h24)),
             O(id(ba_cap)), O(id(ba_flow)), O(id(ba_100)), O(id(ba_h0)), O(id(ba_h6)), O(id(ba_h12)), O(id(ba_h18)), O(id(ba_h24)),
@@ -205,6 +214,7 @@ script:
           sigui::fg(O(id(pw_l3)), p.home);
           sigui::fg(O(id(pw_l4)), p.charge);
           sigui::fg(O(id(pw_l5)), p.export_c);
+          sigui::fg(O(id(pw_l6)), p.ev);
 
           // Big numbers on chart screens
           sigui::fg(O(id(so_total)), p.solar);
@@ -214,7 +224,7 @@ script:
           sigui::fg(O(id(wk_leg_u)), p.home);
 
           // Chart colours
-          const uint32_t power_cols[6] = {p.solar, p.batt, p.grid, p.home, p.charge, p.export_c};
+          const uint32_t power_cols[7] = {p.solar, p.batt, p.grid, p.home, p.charge, p.export_c, p.ev};
           sigui::power_bars.set_colors(power_cols, p.line);
           const uint32_t solar_col[1] = {p.solar};
           const uint32_t ghost_col[1] = {p.ghost};
@@ -235,8 +245,9 @@ script:
           if (!sigui::ui_ready)
             return;
           #define O(x) ((lv_obj_t *) (x))
-          lv_obj_t *pw[6] = {O(id(pw_l0)), O(id(pw_l1)), O(id(pw_l2)), O(id(pw_l3)), O(id(pw_l4)), O(id(pw_l5))};
-          sigui::refresh_power(sigui::power_bars, sigui::history, pw);
+          lv_obj_t *pw[7] = {O(id(pw_l0)), O(id(pw_l1)), O(id(pw_l2)), O(id(pw_l3)), O(id(pw_l4)), O(id(pw_l5)), O(id(pw_l6))};
+          sigui::refresh_power(sigui::power_bars, sigui::history, pw, id(sigen_hub)->has_ev_charger(),
+                               O(id(pw_chart)), O(id(pw_in)));
 
           sigui::refresh_solar(sigui::solar_today_bars, sigui::solar_yday_bars, sigui::history, id(sntp_time).now(),
                                O(id(so_total)), O(id(so_vs)), O(id(so_pct)));
@@ -246,6 +257,42 @@ script:
 
           lv_obj_t *days[7] = {O(id(wk_d0)), O(id(wk_d1)), O(id(wk_d2)), O(id(wk_d3)), O(id(wk_d4)), O(id(wk_d5)), O(id(wk_d6))};
           sigui::refresh_week(sigui::week_solar_bars, sigui::week_use_bars, sigui::history, O(id(wk_self)), O(id(wk_best)), days);
+          #undef O
+
+  # EV node on the live screen: shown only when a charger is found (or in demo mode)
+  - id: update_ev
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          #define O(x) ((lv_obj_t *) (x))
+          auto *hub = id(sigen_hub);
+          const sigui::EvView ev = sigui::ev_view(sigui::ev_demo, hub->has_ev_charger(), hub->get_ev_state(),
+                                                  hub->get_ev_power(), hub->get_ev_vehicle_soc());
+          lv_obj_t *parts[] = {id(line_e)->obj, O(id(node_e)), O(id(lbl_ev)), O(id(cap_ev))};
+          for (lv_obj_t *o : parts) {
+            if (ev.show)
+              lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+            else
+              lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+          }
+          if (ev.show && !std::isnan(ev.soc)) {
+            char sb[8];
+            snprintf(sb, sizeof(sb), "%.0f%%", ev.soc);
+            lv_label_set_text(O(id(lbl_ev_soc)), sb);
+            lv_obj_remove_flag(O(id(lbl_ev_soc)), LV_OBJ_FLAG_HIDDEN);
+          } else {
+            lv_obj_add_flag(O(id(lbl_ev_soc)), LV_OBJ_FLAG_HIDDEN);
+          }
+          if (!ev.show)
+            return;
+          char buf[24];
+          if (std::isnan(ev.power))
+            snprintf(buf, sizeof(buf), "-- kW");
+          else
+            snprintf(buf, sizeof(buf), "%.2f kW", fabsf(ev.power) / 1000.0f);
+          lv_label_set_text(O(id(lbl_ev)), buf);
+          lv_label_set_text(O(id(cap_ev)), sigui::ev_caption(ev.state));
           #undef O
 
   # Long press: switch between dark and light
@@ -286,6 +333,21 @@ switch:
           id: dark_mode
           value: 'false'
       - script.execute: apply_theme
+  # Shows made-up EV charger values on the screen, to check the layout without a charger.
+  # Only the display changes: Home Assistant sensors and the history stay real. Off after a restart.
+  - platform: template
+    name: "EV demo"
+    id: ev_demo_switch
+    icon: mdi:car-electric
+    entity_category: config
+    restore_mode: DISABLED
+    lambda: 'return sigui::ev_demo;'
+    turn_on_action:
+      - lambda: 'sigui::ev_demo = true;'
+      - script.execute: update_ev
+    turn_off_action:
+      - lambda: 'sigui::ev_demo = false;'
+      - script.execute: update_ev
 
 select:
   - platform: template
@@ -341,6 +403,15 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 10s
     lambda: 'return id(sigen_hub).get_target();'
+  - platform: sigen
+    sigen_id: sigen_hub
+    ev_status:
+      name: "EV status"
+      id: ev_status
+      icon: mdi:car-electric
+    ev_charger_type:
+      name: "EV charger type"
+      id: ev_charger_type
 
 interval:
   # Flow animation: moves the dots along each line in the direction energy is flowing
@@ -351,19 +422,21 @@ interval:
           if (lv_obj_get_screen((lv_obj_t *) id(dot_s0)) != lv_screen_active())
             return;
 
-          static float phase[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          static float phase[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
           // Each segment runs node end -> junction end
-          static const float seg[4][4] = {
+          static const float seg[5][4] = {
             {240.0f,  90.0f, 240.0f, 142.0f},   // solar
             { 98.0f, 148.0f, 234.0f, 148.0f},   // grid
             {240.0f, 200.0f, 240.0f, 154.0f},   // battery
             {382.0f, 148.0f, 246.0f, 148.0f},   // home
+            { 95.0f,  75.0f, 235.0f, 145.0f},   // EV
           };
-          lv_obj_t *dots[4][3] = {
+          lv_obj_t *dots[5][3] = {
             {id(dot_s0), id(dot_s1), id(dot_s2)},
             {id(dot_g0), id(dot_g1), id(dot_g2)},
             {id(dot_b0), id(dot_b1), id(dot_b2)},
             {id(dot_h0), id(dot_h1), id(dot_h2)},
+            {id(dot_e0), id(dot_e1), id(dot_e2)},
           };
 
           auto val = [](float v) { return std::isnan(v) ? 0.0f : v; };
@@ -373,20 +446,25 @@ interval:
           const float bat = val(id(battery_power).state);
           const float hse = val(id(house_power).state);
           const float TH = 50.0f;
+          auto *hub = id(sigen_hub);
+          const sigui::EvView ev = sigui::ev_view(sigui::ev_demo, hub->has_ev_charger(), hub->get_ev_state(),
+                                                  hub->get_ev_power(), hub->get_ev_vehicle_soc());
+          const float evp = ev.show ? val(ev.power) : 0.0f;
 
           // +1 = node towards junction, -1 = junction towards node, 0 = no flow
-          int dir[4];
-          float mag[4];
+          int dir[5];
+          float mag[5];
           dir[0] = sol > TH ? 1 : 0;                         mag[0] = fabsf(sol);
           dir[1] = grd > TH ? 1 : (grd < -TH ? -1 : 0);      mag[1] = fabsf(grd);   // import in, export out
           dir[2] = bat < -TH ? 1 : (bat > TH ? -1 : 0);      mag[2] = fabsf(bat);   // discharge in, charge out
           dir[3] = hse > TH ? -1 : 0;                        mag[3] = fabsf(hse);   // home always consumes
+          dir[4] = evp > TH ? -1 : (evp < -TH ? 1 : 0);      mag[4] = fabsf(evp);   // charging out, V2H in
 
           const float dt = 0.04f;
           const float DOT = 10.0f;
 
-          for (int i = 0; i < 4; i++) {
-            const bool show = link && dir[i] != 0;
+          for (int i = 0; i < 5; i++) {
+            const bool show = (link || (i == 4 && sigui::ev_demo)) && dir[i] != 0;
             const float dx = seg[i][2] - seg[i][0];
             const float dy = seg[i][3] - seg[i][1];
             const float len = sqrtf(dx * dx + dy * dy);
@@ -416,6 +494,11 @@ interval:
                 lv_obj_remove_flag(d, LV_OBJ_FLAG_HIDDEN);
             }
           }
+
+  # EV node on the live screen
+  - interval: 1s
+    then:
+      - script.execute: update_ev
 
   # Screen cycling when the screen mode is "Cycle"
   - interval: 1s
@@ -480,10 +563,14 @@ sensor:
       id: battery_power
       on_value:
         - lambda: |-
-            sigui::house_avg.add(id(house_power).state);
+            // Real charger only: demo values never go into the history
+            auto *hub = id(sigen_hub);
+            const float ev = hub->has_ev_charger() ? hub->get_ev_power() : NAN;
+            // Battery time left uses everything the battery may have to cover, car included
+            sigui::house_avg.add(id(house_power).state + (std::isnan(ev) ? 0.0f : std::max(ev, 0.0f)));
             sigui::batt_avg.add(x);
             sigui::history.sample(id(sntp_time).now(), id(solar_power).state, id(grid_power).state, x,
-                                  id(house_power).state, id(battery_soc).state);
+                                  id(house_power).state, id(battery_soc).state, ev);
         - lvgl.label.update:
             id: lbl_bat_pwr
             text: !lambda |-
@@ -523,6 +610,10 @@ sensor:
       name: "Discharge cut-off SOC"
       id: discharge_cutoff_soc
     load_power:
+      name: "Total load power"
+      id: total_load_power
+    # Total load minus any AC EV charger, so the car is shown separately
+    home_power:
       name: "House power"
       id: house_power
       on_value:
@@ -535,6 +626,19 @@ sensor:
     general_load_power:
       name: "General load power"
       id: general_load_power
+    # EV charger - only reported when a Sigenergy charger is found
+    ev_power:
+      name: "EV charging power"
+      id: ev_power
+    ev_vehicle_soc:
+      name: "EV battery"
+      id: ev_vehicle_soc
+    ev_session_energy:
+      name: "EV session energy"
+      id: ev_session_energy
+    ev_total_energy:
+      name: "EV total energy"
+      id: ev_total_energy
     consumed_today:
       name: "Consumed today"
       id: consumed_today
@@ -601,6 +705,15 @@ binary_sensor:
             text: !lambda |-
               if (x) return std::string("");
               return std::string("NO LINK");
+    ev_charger_found:
+      name: "EV charger found"
+      id: ev_charger_found
+      on_state:
+        - script.execute: update_ev
+        - script.execute: refresh_charts
+    ev_plugged_in:
+      name: "EV plugged in"
+      id: ev_plugged_in
 
 i2c:
   - id: bus_a
@@ -881,6 +994,15 @@ lvgl:
                     - 382, 148
                   line_width: 3
                   line_color: 0x303030
+              # EV (top left) - hidden unless a charger is found
+              - line:
+                  id: line_e
+                  points:
+                    - 95, 75
+                    - 235, 145
+                  line_width: 3
+                  line_color: 0x303030
+                  hidden: true
 
               # Junction
               - obj:
@@ -1061,6 +1183,57 @@ lvgl:
                   text_color: 0x808080
                   text_font: montserrat_14
 
+              # EV (top left) - hidden unless a charger is found
+              - obj:
+                  id: node_e
+                  x: 42
+                  y: 34
+                  width: 56
+                  height: 56
+                  radius: 28
+                  bg_color: 0x111111
+                  bg_opa: COVER
+                  border_width: 2
+                  border_color: 0xBA68C8
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  hidden: true
+                  widgets:
+                    - label:
+                        id: icon_e
+                        align: CENTER
+                        text: "\U000F0B6C"
+                        text_font: mdi_icons
+                        text_color: 0xBA68C8
+              - label:
+                  id: lbl_ev
+                  x: 106
+                  y: 32
+                  text: "-- kW"
+                  text_color: 0xBA68C8
+                  text_font: montserrat_20
+                  hidden: true
+              - label:
+                  id: cap_ev
+                  x: 106
+                  y: 56
+                  text: ""
+                  text_color: 0x808080
+                  text_font: montserrat_14
+                  hidden: true
+              # Car battery, DC chargers only
+              - label:
+                  id: lbl_ev_soc
+                  x: 30
+                  y: 94
+                  width: 80
+                  text_align: CENTER
+                  text: ""
+                  text_color: 0xBA68C8
+                  text_font: montserrat_14
+                  hidden: true
+
               # ---------- Flow dots (drawn last so they sit on top) ----------
               - obj: { id: dot_s0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
               - obj: { id: dot_s1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
@@ -1074,6 +1247,9 @@ lvgl:
               - obj: { id: dot_h0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
               - obj: { id: dot_h1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
               - obj: { id: dot_h2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_e0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xBA68C8, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_e1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xBA68C8, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_e2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xBA68C8, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
 
     # =====================================================================================
     # POWER TODAY - hour by hour sources (up) and uses (down)
@@ -1105,6 +1281,8 @@ lvgl:
               - label: { id: pw_l3, x: 10,  y: 50, width: 150, text: "HOME --",    text_color: 0xE0E0E0, text_font: montserrat_14 }
               - label: { id: pw_l4, x: 165, y: 50, width: 150, text: "CHARGE --",  text_color: 0xA5D6A7, text_font: montserrat_14 }
               - label: { id: pw_l5, x: 320, y: 50, width: 150, text: "EXPORT --",  text_color: 0x90CAF9, text_font: montserrat_14 }
+              # Shown only with an EV charger (the chart moves down to make room)
+              - label: { id: pw_l6, x: 10,  y: 68, width: 150, text: "EV --",      text_color: 0xBA68C8, text_font: montserrat_14, hidden: true }
               - label: { id: pw_in,  x: 2, y: 74,  text: "IN",  text_color: 0x808080, text_font: montserrat_14 }
               - label: { id: pw_out, x: 0, y: 224, text: "OUT", text_color: 0x808080, text_font: montserrat_14 }
               - obj:
