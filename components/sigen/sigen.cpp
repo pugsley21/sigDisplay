@@ -234,7 +234,7 @@ void SigenHub::run_task_() {
 }
 
 bool SigenHub::open_socket_(uint32_t ip, uint32_t timeout_ms, int &fd) {
-  int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  int s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s < 0)
     return false;
 
@@ -245,12 +245,12 @@ bool SigenHub::open_socket_(uint32_t ip, uint32_t timeout_ms, int &fd) {
   sa.sin_addr.s_addr = htonl(ip);
 
   // Non-blocking connect so an offline device cannot stall us for long
-  int flags = fcntl(s, F_GETFL, 0);
-  fcntl(s, F_SETFL, flags | O_NONBLOCK);
-  int rc = connect(s, (struct sockaddr *) &sa, sizeof(sa));
+  int flags = ::fcntl(s, F_GETFL, 0);
+  ::fcntl(s, F_SETFL, flags | O_NONBLOCK);
+  int rc = ::connect(s, (struct sockaddr *) &sa, sizeof(sa));
 
   if (rc < 0 && errno != EINPROGRESS) {
-    close(s);
+    ::close(s);
     return false;
   }
 
@@ -261,29 +261,29 @@ bool SigenHub::open_socket_(uint32_t ip, uint32_t timeout_ms, int &fd) {
     struct timeval tv;
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
-    rc = select(s + 1, nullptr, &wfds, nullptr, &tv);
+    rc = ::select(s + 1, nullptr, &wfds, nullptr, &tv);
     if (rc <= 0) {
-      close(s);
+      ::close(s);
       return false;
     }
     int so_err = 0;
     socklen_t len = sizeof(so_err);
-    getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &len);
+    ::getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &len);
     if (so_err != 0) {
-      close(s);
+      ::close(s);
       return false;
     }
   }
 
   // Back to blocking with send/receive timeouts
-  fcntl(s, F_SETFL, flags);
+  ::fcntl(s, F_SETFL, flags);
   struct timeval tv;
   tv.tv_sec = this->io_timeout_ms_ / 1000;
   tv.tv_usec = (this->io_timeout_ms_ % 1000) * 1000;
-  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   int one = 1;
-  setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  ::setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
   fd = s;
   return true;
@@ -309,13 +309,13 @@ bool SigenHub::connect_host_() {
   hints.ai_socktype = SOCK_STREAM;
 
   struct addrinfo *res = nullptr;
-  int err = getaddrinfo(this->host_.c_str(), nullptr, &hints, &res);
+  int err = ::getaddrinfo(this->host_.c_str(), nullptr, &hints, &res);
   if (err != 0 || res == nullptr) {
     ESP_LOGW(TAG, "Cannot resolve %s", this->host_.c_str());
     return false;
   }
   const uint32_t ip = ntohl(reinterpret_cast<struct sockaddr_in *>(res->ai_addr)->sin_addr.s_addr);
-  freeaddrinfo(res);
+  ::freeaddrinfo(res);
   return this->connect_ip_(ip);
 }
 
@@ -357,24 +357,24 @@ uint32_t SigenHub::scan_subnet_() {
         next++;
         continue;
       }
-      int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      int s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
       if (s < 0)
         break;  // out of sockets for now, probe what we have and retry this address
       next++;
-      int flags = fcntl(s, F_GETFL, 0);
-      fcntl(s, F_SETFL, flags | O_NONBLOCK);
+      int flags = ::fcntl(s, F_GETFL, 0);
+      ::fcntl(s, F_SETFL, flags | O_NONBLOCK);
       struct sockaddr_in sa;
       memset(&sa, 0, sizeof(sa));
       sa.sin_family = AF_INET;
       sa.sin_port = htons(this->port_);
       sa.sin_addr.s_addr = htonl(ip);
-      int rc = connect(s, (struct sockaddr *) &sa, sizeof(sa));
+      int rc = ::connect(s, (struct sockaddr *) &sa, sizeof(sa));
       if (rc == 0 || errno == EINPROGRESS) {
         fds[n] = s;
         ips[n] = ip;
         n++;
       } else {
-        close(s);
+        ::close(s);
       }
     }
 
@@ -402,7 +402,7 @@ uint32_t SigenHub::scan_subnet_() {
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 0;
-    select(maxfd + 1, nullptr, &wfds, nullptr, &tv);
+    ::select(maxfd + 1, nullptr, &wfds, nullptr, &tv);
 
     uint32_t open_ips[BATCH];
     int n_open = 0;
@@ -410,11 +410,11 @@ uint32_t SigenHub::scan_subnet_() {
       if (FD_ISSET(fds[i], &wfds)) {
         int so_err = 0;
         socklen_t len = sizeof(so_err);
-        getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &so_err, &len);
+        ::getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &so_err, &len);
         if (so_err == 0)
           open_ips[n_open++] = ips[i];
       }
-      close(fds[i]);
+      ::close(fds[i]);
     }
 
     for (int j = 0; j < n_open; j++) {
@@ -457,7 +457,7 @@ bool SigenHub::probe_(uint32_t ip) {
 
 void SigenHub::disconnect_() {
   if (this->sock_ >= 0) {
-    close(this->sock_);
+    ::close(this->sock_);
     this->sock_ = -1;
   }
 }
@@ -465,7 +465,7 @@ void SigenHub::disconnect_() {
 bool SigenHub::send_all_(const uint8_t *data, size_t len) {
   size_t sent = 0;
   while (sent < len) {
-    ssize_t n = send(this->sock_, data + sent, len - sent, 0);
+    ssize_t n = ::send(this->sock_, data + sent, len - sent, 0);
     if (n <= 0)
       return false;
     sent += static_cast<size_t>(n);
@@ -476,7 +476,7 @@ bool SigenHub::send_all_(const uint8_t *data, size_t len) {
 bool SigenHub::recv_all_(uint8_t *data, size_t len) {
   size_t got = 0;
   while (got < len) {
-    ssize_t n = recv(this->sock_, data + got, len - got, 0);
+    ssize_t n = ::recv(this->sock_, data + got, len - got, 0);
     if (n <= 0)
       return false;
     got += static_cast<size_t>(n);
