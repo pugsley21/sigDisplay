@@ -1,0 +1,720 @@
+esphome:
+  name: sigdisplay
+  friendly_name: sigDisplay
+  min_version: 2026.4.0
+  name_add_mac_suffix: false
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    advanced:
+      flash_chip: boya
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: "y"
+      CONFIG_SPIRAM_RODATA: "y"
+      CONFIG_LWIP_MAX_SOCKETS: "16"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+# Enable logging
+logger:
+  level: INFO
+
+# Enable Home Assistant API
+api:
+
+# Allow Over-The-Air updates
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap: {}
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Australia/Adelaide
+    on_time_sync:
+      - lvgl.label.update:
+          id: lbl_clock
+          text: !lambda 'return id(sntp_time).now().strftime("%H:%M");'
+    on_time:
+      - seconds: 0
+        then:
+          - lvgl.label.update:
+              id: lbl_clock
+              text: !lambda 'return id(sntp_time).now().strftime("%H:%M");'
+
+font:
+  - file:
+      type: web
+      url: "https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf"
+    id: mdi_icons
+    size: 30
+    bpp: 4
+    glyphs:
+      - "\U000F0A72"   # solar-power
+      - "\U000F0D3E"   # transmission-tower
+      - "\U000F02DC"   # home
+      - "\U000F0079"   # battery
+
+sigen:
+  id: sigen_hub
+  # host: 10.0.0.XX         # optional - leave commented out to auto-discover
+  port: 502
+  unit_id: 247
+  update_interval: 2s
+  register_type: input
+
+button:
+  - platform: template
+    name: "Search for Sigenergy again"
+    entity_category: config
+    on_press:
+      - lambda: 'id(sigen_hub).request_rescan();'
+
+text_sensor:
+  - platform: template
+    name: "Sigenergy address"
+    id: sigen_address
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: 'return id(sigen_hub).get_target();'
+
+interval:
+  # Flow animation: moves the dots along each line in the direction energy is flowing
+  - interval: 40ms
+    then:
+      - lambda: |-
+          static float phase[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          // Each segment runs node end -> junction end
+          static const float seg[4][4] = {
+            {240.0f,  90.0f, 240.0f, 142.0f},   // solar
+            { 98.0f, 148.0f, 234.0f, 148.0f},   // grid
+            {240.0f, 200.0f, 240.0f, 154.0f},   // battery
+            {382.0f, 148.0f, 246.0f, 148.0f},   // home
+          };
+          lv_obj_t *dots[4][3] = {
+            {id(dot_s0), id(dot_s1), id(dot_s2)},
+            {id(dot_g0), id(dot_g1), id(dot_g2)},
+            {id(dot_b0), id(dot_b1), id(dot_b2)},
+            {id(dot_h0), id(dot_h1), id(dot_h2)},
+          };
+
+          auto val = [](float v) { return std::isnan(v) ? 0.0f : v; };
+          const bool link = id(sigen_connected).state;
+          const float sol = val(id(solar_power).state);
+          const float grd = val(id(grid_power).state);
+          const float bat = val(id(battery_power).state);
+          const float hse = val(id(house_power).state);
+          const float TH = 50.0f;
+
+          // +1 = node towards junction, -1 = junction towards node, 0 = no flow
+          int dir[4];
+          float mag[4];
+          dir[0] = sol > TH ? 1 : 0;                         mag[0] = fabsf(sol);
+          dir[1] = grd > TH ? 1 : (grd < -TH ? -1 : 0);      mag[1] = fabsf(grd);   // import in, export out
+          dir[2] = bat < -TH ? 1 : (bat > TH ? -1 : 0);      mag[2] = fabsf(bat);   // discharge in, charge out
+          dir[3] = hse > TH ? -1 : 0;                        mag[3] = fabsf(hse);   // home always consumes
+
+          const float dt = 0.04f;
+          const float DOT = 10.0f;
+
+          for (int i = 0; i < 4; i++) {
+            const bool show = link && dir[i] != 0;
+            const float dx = seg[i][2] - seg[i][0];
+            const float dy = seg[i][3] - seg[i][1];
+            const float len = sqrtf(dx * dx + dy * dy);
+
+            if (show) {
+              // 25 px/s at low power up to 120 px/s at 5 kW+
+              const float speed = 25.0f + 95.0f * fminf(mag[i] / 5000.0f, 1.0f);
+              phase[i] += speed * dt / len;
+              phase[i] -= floorf(phase[i]);
+            }
+
+            for (int k = 0; k < 3; k++) {
+              lv_obj_t *d = dots[i][k];
+              if (!show) {
+                if (!lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN))
+                  lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
+                continue;
+              }
+              float t = phase[i] + k / 3.0f;
+              t -= floorf(t);
+              if (dir[i] < 0)
+                t = 1.0f - t;
+              const int32_t x = (int32_t) lroundf(seg[i][0] + dx * t - DOT / 2.0f);
+              const int32_t y = (int32_t) lroundf(seg[i][1] + dy * t - DOT / 2.0f);
+              lv_obj_set_pos(d, x, y);
+              if (lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN))
+                lv_obj_remove_flag(d, LV_OBJ_FLAG_HIDDEN);
+            }
+          }
+
+sensor:
+  - platform: sigen
+    sigen_id: sigen_hub
+    total_pv_power:
+      name: "Solar power"
+      id: solar_power
+      on_value:
+        - lvgl.label.update:
+            id: lbl_solar
+            text: !lambda |-
+              char buf[24];
+              snprintf(buf, sizeof(buf), "%.2f kW", fmaxf(x, 0.0f) / 1000.0f);
+              return std::string(buf);
+    pv_power:
+      name: "Sigen PV power"
+      id: sig_pv_power
+    third_party_pv_power:
+      name: "External PV power"
+      id: ext_pv_power
+    grid_power:
+      name: "Grid power"
+      id: grid_power
+      on_value:
+        - lvgl.label.update:
+            id: lbl_grid
+            text: !lambda |-
+              char buf[24];
+              snprintf(buf, sizeof(buf), "%.2f kW", fabsf(x) / 1000.0f);
+              return std::string(buf);
+        - lvgl.label.update:
+            id: lbl_grid_cap
+            text: !lambda |-
+              if (x > 50) return std::string("IMPORT");
+              if (x < -50) return std::string("EXPORT");
+              return std::string("GRID");
+    battery_power:
+      name: "Battery power"
+      id: battery_power
+      on_value:
+        - lvgl.label.update:
+            id: lbl_bat_pwr
+            text: !lambda |-
+              char buf[32];
+              const char *dir = x > 50 ? "CHARGING" : (x < -50 ? "DISCHARGING" : "IDLE");
+              snprintf(buf, sizeof(buf), "%.2f kW  %s", fabsf(x) / 1000.0f, dir);
+              return std::string(buf);
+    ess_power:
+      name: "ESS power (raw)"
+      id: ess_power_raw
+    battery_soc:
+      name: "Battery SOC"
+      id: battery_soc
+      on_value:
+        - lvgl.label.update:
+            id: lbl_bat_soc
+            text: !lambda |-
+              char buf[12];
+              snprintf(buf, sizeof(buf), "%.0f%%", x);
+              return std::string(buf);
+    battery_soh:
+      name: "Battery SOH"
+      id: battery_soh
+    battery_capacity:
+      name: "Battery capacity"
+      id: battery_capacity
+    charge_cutoff_soc:
+      name: "Charge cut-off SOC"
+      id: charge_cutoff_soc
+    discharge_cutoff_soc:
+      name: "Discharge cut-off SOC"
+      id: discharge_cutoff_soc
+    load_power:
+      name: "House power"
+      id: house_power
+      on_value:
+        - lvgl.label.update:
+            id: lbl_home
+            text: !lambda |-
+              char buf[24];
+              snprintf(buf, sizeof(buf), "%.2f kW", fmaxf(x, 0.0f) / 1000.0f);
+              return std::string(buf);
+    general_load_power:
+      name: "General load power"
+      id: general_load_power
+    consumed_today:
+      name: "Consumed today"
+      id: consumed_today
+    lifetime_pv:
+      name: "Lifetime PV"
+      id: lifetime_pv
+    lifetime_consumed:
+      name: "Lifetime consumed"
+      id: lifetime_consumed
+    lifetime_battery_charge:
+      name: "Lifetime battery charge"
+      id: lifetime_batt_chg
+    lifetime_battery_discharge:
+      name: "Lifetime battery discharge"
+      id: lifetime_batt_dis
+    lifetime_grid_import:
+      name: "Lifetime grid import"
+      id: lifetime_grid_imp
+    lifetime_grid_export:
+      name: "Lifetime grid export"
+      id: lifetime_grid_exp
+    on_off_grid:
+      name: "On-off grid state"
+      id: on_off_grid
+      on_value:
+        - if:
+            condition:
+              lambda: 'return x > 0;'
+            then:
+              - lvgl.widget.show: offgrid_banner
+            else:
+              - lvgl.widget.hide: offgrid_banner
+    running_state:
+      name: "Plant running state"
+      id: running_state
+    ems_work_mode:
+      name: "EMS work mode"
+      id: ems_work_mode
+    alarm_1:
+      name: "Alarm 1"
+      id: alarm_1
+    alarm_2:
+      name: "Alarm 2"
+      id: alarm_2
+    alarm_3:
+      name: "Alarm 3"
+      id: alarm_3
+    alarm_4:
+      name: "Alarm 4"
+      id: alarm_4
+    alarm_5:
+      name: "Alarm 5"
+      id: alarm_5
+
+binary_sensor:
+  - platform: sigen
+    sigen_id: sigen_hub
+    connected:
+      name: "Sigen connected"
+      id: sigen_connected
+      on_state:
+        - lvgl.label.update:
+            id: lbl_status
+            text: !lambda |-
+              if (x) return std::string("SIGENERGY");
+              return std::string("NO LINK - ") + id(sigen_hub).get_target();
+
+i2c:
+  - id: bus_a
+    sda: GPIO8
+    scl: GPIO4
+    frequency: 400kHz
+
+spi:
+  - id: quad_spi
+    type: quad
+    clk_pin: GPIO47
+    data_pins: [GPIO21, GPIO48, GPIO40, GPIO39]
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO1
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 250ms
+
+display:
+  - platform: qspi_dbi
+    id: my_display
+    model: CUSTOM
+    data_rate: 20MHz
+    dimensions:
+      width: 480
+      height: 272
+    cs_pin:
+      number: GPIO45
+      ignore_strapping_warning: true
+    invert_colors: true
+    auto_clear_enabled: false
+    update_interval: never
+    init_sequence:
+      - [0xff,0xa5]
+      - [0x36,0xc0]
+      - [0x3A,0x01]
+      - [0x41,0x03]
+      - [0x44,0x15]
+      - [0x45,0x15]
+      - [0x7d,0x03]
+      - [0xc1,0xbb]
+      - [0xc2,0x05]
+      - [0xc3,0x10]
+      - [0xc6,0x3e]
+      - [0xc7,0x25]
+      - [0xc8,0x11]
+      - [0x7a,0x5f]
+      - [0x6f,0x44]
+      - [0x78,0x70]
+      - [0xc9,0x00]
+      - [0x67,0x21]
+      - [0x51,0x0a]
+      - [0x52,0x76]
+      - [0x53,0x0a]
+      - [0x54,0x76]
+      - [0x46,0x0a]
+      - [0x47,0x2a]
+      - [0x48,0x0a]
+      - [0x49,0x1a]
+      - [0x56,0x43]
+      - [0x57,0x42]
+      - [0x58,0x3c]
+      - [0x59,0x64]
+      - [0x5a,0x41]
+      - [0x5b,0x3c]
+      - [0x5c,0x02]
+      - [0x5d,0x3c]
+      - [0x5e,0x1f]
+      - [0x60,0x80]
+      - [0x61,0x3f]
+      - [0x62,0x21]
+      - [0x63,0x07]
+      - [0x64,0xe0]
+      - [0x65,0x02]
+      - [0xca,0x20]
+      - [0xcb,0x52]
+      - [0xcc,0x10]
+      - [0xcd,0x42]
+      - [0xd0,0x20]
+      - [0xd1,0x52]
+      - [0xd2,0x10]
+      - [0xd3,0x42]
+      - [0xd4,0x0a]
+      - [0xd5,0x32]
+      - [0x80,0x00]
+      - [0xa0,0x00]
+      - [0x81,0x07]
+      - [0xa1,0x06]
+      - [0x82,0x02]
+      - [0xa2,0x01]
+      - [0x86,0x11]
+      - [0xa6,0x10]
+      - [0x87,0x27]
+      - [0xa7,0x27]
+      - [0x83,0x37]
+      - [0xa3,0x37]
+      - [0x84,0x35]
+      - [0xa4,0x35]
+      - [0x85,0x3f]
+      - [0xa5,0x3f]
+      - [0x88,0x0b]
+      - [0xa8,0x0b]
+      - [0x89,0x14]
+      - [0xa9,0x14]
+      - [0x8a,0x1a]
+      - [0xaa,0x1a]
+      - [0x8b,0x0a]
+      - [0xab,0x0a]
+      - [0x8c,0x14]
+      - [0xac,0x08]
+      - [0x8d,0x17]
+      - [0xad,0x07]
+      - [0x8e,0x16]
+      - [0xae,0x06]
+      - [0x8f,0x1B]
+      - [0xaf,0x07]
+      - [0x90,0x04]
+      - [0xb0,0x04]
+      - [0x91,0x0a]
+      - [0xb1,0x0a]
+      - [0x92,0x16]
+      - [0xb2,0x15]
+      - [0xff,0x00]
+      - [0x11,0x00]
+      - [0x29,0x00]
+
+touchscreen:
+  - platform: gt911
+    id: touch
+    i2c_id: bus_a
+    interrupt_pin:
+      number: GPIO3
+      ignore_strapping_warning: true
+    reset_pin: GPIO38
+    transform:
+      mirror_x: true
+      mirror_y: true
+
+lvgl:
+  displays: my_display
+  touchscreens: touch
+  rotation: 180
+  widgets:
+    - obj:
+        id: live_bg
+        x: 0
+        y: 0
+        width: 480
+        height: 272
+        bg_color: 0x000000
+        border_width: 0
+        radius: 0
+        pad_all: 0
+        scrollable: false
+        widgets:
+          # ---------- Top bar ----------
+          - obj:
+              id: top_bar
+              x: 0
+              y: 0
+              width: 480
+              height: 26
+              bg_color: 0x111111
+              border_width: 0
+              radius: 0
+              pad_all: 0
+              scrollable: false
+          - label:
+              id: lbl_status
+              x: 10
+              y: 5
+              text: "SEARCHING..."
+              text_color: 0xFFB000
+              text_font: montserrat_14
+          - label:
+              id: lbl_clock
+              x: 426
+              y: 5
+              text: "--:--"
+              text_color: 0xBDBDBD
+              text_font: montserrat_14
+
+          # ---------- Flow lines ----------
+          - line:
+              points:
+                - 240, 90
+                - 240, 142
+              line_width: 3
+              line_color: 0x303030
+          - line:
+              points:
+                - 98, 148
+                - 234, 148
+              line_width: 3
+              line_color: 0x303030
+          - line:
+              points:
+                - 240, 154
+                - 240, 200
+              line_width: 3
+              line_color: 0x303030
+          - line:
+              points:
+                - 246, 148
+                - 382, 148
+              line_width: 3
+              line_color: 0x303030
+
+          # Junction
+          - obj:
+              x: 234
+              y: 142
+              width: 12
+              height: 12
+              radius: 6
+              bg_color: 0x505050
+              border_width: 0
+              pad_all: 0
+              scrollable: false
+
+          # ---------- Nodes ----------
+          # Solar (top)
+          - obj:
+              x: 212
+              y: 34
+              width: 56
+              height: 56
+              radius: 28
+              bg_color: 0x111111
+              border_width: 2
+              border_color: 0xFFC107
+              pad_all: 0
+              scrollable: false
+              widgets:
+                - label:
+                    align: CENTER
+                    text: "\U000F0A72"
+                    text_font: mdi_icons
+                    text_color: 0xFFC107
+          - label:
+              id: lbl_solar
+              x: 280
+              y: 42
+              text: "-- kW"
+              text_color: 0xFFC107
+              text_font: montserrat_24
+          - label:
+              x: 280
+              y: 70
+              text: "SOLAR"
+              text_color: 0x808080
+              text_font: montserrat_14
+
+          # Grid (left)
+          - obj:
+              x: 42
+              y: 120
+              width: 56
+              height: 56
+              radius: 28
+              bg_color: 0x111111
+              border_width: 2
+              border_color: 0x42A5F5
+              pad_all: 0
+              scrollable: false
+              widgets:
+                - label:
+                    align: CENTER
+                    text: "\U000F0D3E"
+                    text_font: mdi_icons
+                    text_color: 0x42A5F5
+          - label:
+              id: lbl_grid
+              x: 10
+              y: 182
+              width: 120
+              text_align: CENTER
+              text: "-- kW"
+              text_color: 0x42A5F5
+              text_font: montserrat_20
+          - label:
+              id: lbl_grid_cap
+              x: 10
+              y: 206
+              width: 120
+              text_align: CENTER
+              text: "GRID"
+              text_color: 0x808080
+              text_font: montserrat_14
+
+          # Home (right)
+          - obj:
+              x: 382
+              y: 120
+              width: 56
+              height: 56
+              radius: 28
+              bg_color: 0x111111
+              border_width: 2
+              border_color: 0xE0E0E0
+              pad_all: 0
+              scrollable: false
+              widgets:
+                - label:
+                    align: CENTER
+                    text: "\U000F02DC"
+                    text_font: mdi_icons
+                    text_color: 0xE0E0E0
+          - label:
+              id: lbl_home
+              x: 350
+              y: 182
+              width: 120
+              text_align: CENTER
+              text: "-- kW"
+              text_color: 0xE0E0E0
+              text_font: montserrat_20
+          - label:
+              x: 350
+              y: 206
+              width: 120
+              text_align: CENTER
+              text: "HOME"
+              text_color: 0x808080
+              text_font: montserrat_14
+
+          # Battery (bottom)
+          - obj:
+              x: 212
+              y: 200
+              width: 56
+              height: 56
+              radius: 28
+              bg_color: 0x111111
+              border_width: 2
+              border_color: 0x66BB6A
+              pad_all: 0
+              scrollable: false
+              widgets:
+                - label:
+                    align: CENTER
+                    text: "\U000F0079"
+                    text_font: mdi_icons
+                    text_color: 0x66BB6A
+          - label:
+              id: lbl_bat_soc
+              x: 280
+              y: 204
+              text: "--%"
+              text_color: 0x66BB6A
+              text_font: montserrat_24
+          - label:
+              id: lbl_bat_pwr
+              x: 280
+              y: 234
+              text: "-- kW"
+              text_color: 0x808080
+              text_font: montserrat_14
+
+          # ---------- Flow dots (drawn last so they sit on top) ----------
+          - obj: { id: dot_s0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_s1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_s2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_g0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_g1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_g2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_b0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_b1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_b2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_h0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_h1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
+          - obj: { id: dot_h2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
+
+          # ---------- Off-grid banner (covers the top bar during an outage) ----------
+          - obj:
+              id: offgrid_banner
+              x: 0
+              y: 0
+              width: 480
+              height: 26
+              bg_color: 0xC62828
+              border_width: 0
+              radius: 0
+              pad_all: 0
+              scrollable: false
+              hidden: true
+              widgets:
+                - label:
+                    align: CENTER
+                    text: "OFF GRID"
+                    text_color: 0xFFFFFF
+                    text_font: montserrat_14
