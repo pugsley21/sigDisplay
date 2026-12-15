@@ -28,17 +28,17 @@ static const char *const UI_TAG = "sigui";
 // ------------------------------------------------------------------------------------------------
 struct Palette {
   uint32_t bg, bar, node_bg, line, junc, caption, text, clock, status;
-  uint32_t solar, grid, home, batt, export_c, charge, ghost, brand, ev;
+  uint32_t solar, grid, home, batt, export_c, charge, ghost, brand;
 };
 
 inline Palette palette(bool dark) {
   Palette p;
   if (dark) {
     p = {0x000000, 0x111111, 0x111111, 0x303030, 0x505050, 0x808080, 0xE0E0E0, 0xBDBDBD, 0xFFB000,
-         0xFFC107, 0x42A5F5, 0xE0E0E0, 0x66BB6A, 0x90CAF9, 0xA5D6A7, 0x3A3A3A, 0xFFB000, 0xBA68C8};
+         0xFFC107, 0x42A5F5, 0xE0E0E0, 0x66BB6A, 0x90CAF9, 0xA5D6A7, 0x3A3A3A, 0xFFB000};
   } else {
     p = {0xF2F2F2, 0xDDDDDD, 0xFFFFFF, 0xC4C4C4, 0x9E9E9E, 0x616161, 0x212121, 0x424242, 0xE65100,
-         0xF29900, 0x1E88E5, 0x424242, 0x2E7D32, 0x64B5F6, 0x81C784, 0xCFCFCF, 0xE65100, 0x8E24AA};
+         0xF29900, 0x1E88E5, 0x424242, 0x2E7D32, 0x64B5F6, 0x81C784, 0xCFCFCF, 0xE65100};
   }
   return p;
 }
@@ -90,10 +90,10 @@ inline const char *weekday(int32_t key) {
 // plus daily totals for the last 7 complete days. Persisted to flash every 15 minutes
 // and at midnight.
 // ------------------------------------------------------------------------------------------------
-enum Metric : uint8_t { M_SOLAR = 0, M_HOME, M_IMPORT, M_EXPORT, M_CHARGE, M_DISCHARGE, M_EV, M_COUNT };
-enum WeekField : uint8_t { W_SOLAR = 0, W_HOME, W_IMPORT, W_EXPORT, W_EV, W_COUNT };
+enum Metric : uint8_t { M_SOLAR = 0, M_HOME, M_IMPORT, M_EXPORT, M_CHARGE, M_DISCHARGE, M_COUNT };
+enum WeekField : uint8_t { W_SOLAR = 0, W_HOME, W_IMPORT, W_EXPORT, W_COUNT };
 
-static constexpr uint32_t HIST_VERSION = 3;
+static constexpr uint32_t HIST_VERSION = 2;
 static constexpr uint8_t SOC_NONE = 255;
 
 struct HistoryData {
@@ -110,34 +110,13 @@ struct HistoryData {
   int32_t week_key[7];
 };
 
-// Layout used by v1.0.0 (no EV), kept so existing history carries over on upgrade
-struct HistoryDataV2 {
-  uint32_t version;
-  int32_t day_key;
-  float today[6][24];
-  float yesterday[6][24];
-  uint8_t soc_hour[24];
-  float soc_min;
-  float soc_max;
-  int16_t soc_min_minute;
-  int16_t soc_max_minute;
-  float week[7][4];
-  int32_t week_key[7];
-};
-
 class History {
  public:
   void begin() {
-    this->pref_ =
-        esphome::global_preferences->make_preference<HistoryData>(esphome::fnv1_hash("sigdisplay_history_v3"));
+    this->pref_ = esphome::global_preferences->make_preference<HistoryData>(esphome::fnv1_hash("sigdisplay_history"));
     if (!this->pref_.load(&this->d_) || this->d_.version != HIST_VERSION) {
-      if (this->migrate_v2_()) {
-        ESP_LOGI(UI_TAG, "History carried over from the previous version (day %d)", (int) this->d_.day_key);
-        this->save_(true);
-      } else {
-        this->reset();
-        ESP_LOGI(UI_TAG, "History: starting fresh");
-      }
+      this->reset();
+      ESP_LOGI(UI_TAG, "History: starting fresh");
     } else {
       ESP_LOGI(UI_TAG, "History restored (day %d)", (int) this->d_.day_key);
     }
@@ -159,9 +138,7 @@ class History {
 
   // Call on every new reading (about every 2 s). Powers in W, battery positive = charging,
   // grid positive = importing.
-  // ev_w is the EV charger (positive = into the car), NAN when there is no charger.
-  void sample(const ESPTime &now, float solar_w, float grid_w, float batt_w, float home_w, float soc,
-              float ev_w = NAN) {
+  void sample(const ESPTime &now, float solar_w, float grid_w, float batt_w, float home_w, float soc) {
     if (!this->ready_ || !now.is_valid())
       return;
 
@@ -204,7 +181,6 @@ class History {
     this->d_.today[M_EXPORT][h] += pos(-grid_w) * k;
     this->d_.today[M_CHARGE][h] += pos(batt_w) * k;
     this->d_.today[M_DISCHARGE][h] += pos(-batt_w) * k;
-    this->d_.today[M_EV][h] += pos(ev_w) * k;
 
     if (ms - this->last_save_ms_ > 15UL * 60UL * 1000UL)
       this->save_(false);
@@ -237,34 +213,6 @@ class History {
   }
 
  protected:
-  bool migrate_v2_() {
-    auto old_pref =
-        esphome::global_preferences->make_preference<HistoryDataV2>(esphome::fnv1_hash("sigdisplay_history"));
-    static HistoryDataV2 old;  // static: too big for the stack
-    if (!old_pref.load(&old) || old.version != 2)
-      return false;
-    memset(&this->d_, 0, sizeof(this->d_));
-    this->d_.version = HIST_VERSION;
-    this->d_.day_key = old.day_key;
-    for (int m = 0; m < 6; m++) {
-      memcpy(this->d_.today[m], old.today[m], sizeof(old.today[m]));
-      memcpy(this->d_.yesterday[m], old.yesterday[m], sizeof(old.yesterday[m]));
-    }
-    memcpy(this->d_.soc_hour, old.soc_hour, sizeof(old.soc_hour));
-    this->d_.soc_min = old.soc_min;
-    this->d_.soc_max = old.soc_max;
-    this->d_.soc_min_minute = old.soc_min_minute;
-    this->d_.soc_max_minute = old.soc_max_minute;
-    for (int i = 0; i < 7; i++) {
-      for (int f = 0; f < 4; f++)
-        this->d_.week[i][f] = old.week[i][f];
-      // EV was not recorded before: zero on days with data, no data otherwise
-      this->d_.week[i][W_EV] = std::isnan(old.week[i][W_SOLAR]) ? NAN : 0.0f;
-      this->d_.week_key[i] = old.week_key[i];
-    }
-    return true;
-  }
-
   void clear_today_() {
     memset(this->d_.today, 0, sizeof(this->d_.today));
     memset(this->d_.soc_hour, SOC_NONE, sizeof(this->d_.soc_hour));
@@ -286,11 +234,10 @@ class History {
   void rollover_(int32_t key) {
     const int gap = days_between(this->d_.day_key, key);
     const float totals[W_COUNT] = {this->today_total(M_SOLAR), this->today_total(M_HOME),
-                                   this->today_total(M_IMPORT), this->today_total(M_EXPORT),
-                                   this->today_total(M_EV)};
+                                   this->today_total(M_IMPORT), this->today_total(M_EXPORT)};
     this->push_week_(this->d_.day_key, totals);
     // Whole days with the display off show as no data
-    const float none[W_COUNT] = {NAN, NAN, NAN, NAN, NAN};
+    const float none[W_COUNT] = {NAN, NAN, NAN, NAN};
     for (int i = 1; i < gap && i <= 7; i++)
       this->push_week_(add_days(this->d_.day_key, i), none);
 
@@ -351,15 +298,6 @@ class Bars {
     for (auto &o : this->segs_)
       o = make_rect_(parent);
     this->created_ = true;
-  }
-
-  // Change the chart height (the parent object is resized by the caller)
-  void set_height(int h) {
-    if (!this->created_ || h == this->h_)
-      return;
-    this->h_ = h;
-    if (this->baseline_ != nullptr)
-      lv_obj_set_y(this->baseline_, std::min(h - 1, (int) lroundf(h * this->base_frac_)));
   }
 
   void set_colors(const uint32_t *cols, uint32_t axis) {
@@ -515,55 +453,29 @@ inline std::string battery_eta(float soc, float batt_w, float cap_kwh, float dcu
 // ------------------------------------------------------------------------------------------------
 // Screen refresh helpers
 // ------------------------------------------------------------------------------------------------
-// Power today: up = solar, battery discharge, grid import; down = home, battery charge, export, EV.
-// labels: 7 legend labels (the 7th is EV). With show_ev false the EV label is hidden and the chart
-// keeps its full height.
-inline void refresh_power(Bars &bars, const History &hist, lv_obj_t *const *labels, bool show_ev = false,
-                          lv_obj_t *chart = nullptr, lv_obj_t *in_label = nullptr) {
+// Power today: up = solar, battery discharge, grid import; down = home, battery charge, export
+inline void refresh_power(Bars &bars, const History &hist, lv_obj_t *const *labels) {
   const HistoryData &d = hist.data();
-  static float vals[24 * 7];
+  static float vals[24 * 6];
   float peak = 0.1f;
-  const bool ev_used = hist.today_total(M_EV) > 0.005f;
-  show_ev = show_ev || ev_used;
-
-  // Layout: an extra legend row for EV pushes the chart down
-  const int chart_y = show_ev ? 90 : 72;
-  const int chart_h = show_ev ? 152 : 170;
-  if (chart != nullptr && lv_obj_get_y(chart) != chart_y) {
-    lv_obj_set_y(chart, chart_y);
-    lv_obj_set_height(chart, chart_h);
-    if (in_label != nullptr)
-      lv_obj_set_y(in_label, chart_y + 2);
-  }
-  bars.set_height(chart_h);
-
   for (int i = 0; i < 24; i++) {
-    float *v = &vals[i * 7];
+    float *v = &vals[i * 6];
     v[0] = d.today[M_SOLAR][i];
     v[1] = d.today[M_DISCHARGE][i];
     v[2] = d.today[M_IMPORT][i];
     v[3] = d.today[M_HOME][i];
     v[4] = d.today[M_CHARGE][i];
     v[5] = d.today[M_EXPORT][i];
-    v[6] = d.today[M_EV][i];
-    peak = std::max(peak, std::max(v[0] + v[1] + v[2], v[3] + v[4] + v[5] + v[6]));
+    peak = std::max(peak, std::max(v[0] + v[1] + v[2], v[3] + v[4] + v[5]));
   }
   bars.set_values(vals, peak, peak);
 
-  static const char *const names[7] = {"SOLAR", "BATTERY", "GRID", "HOME", "CHARGE", "EXPORT", "EV"};
-  static const int metric[7] = {M_SOLAR, M_DISCHARGE, M_IMPORT, M_HOME, M_CHARGE, M_EXPORT, M_EV};
+  static const char *const names[6] = {"SOLAR", "BATTERY", "GRID", "HOME", "CHARGE", "EXPORT"};
+  static const int metric[6] = {M_SOLAR, M_DISCHARGE, M_IMPORT, M_HOME, M_CHARGE, M_EXPORT};
   char buf[32];
-  for (int s = 0; s < 7; s++) {
-    if (labels[s] == nullptr)
-      continue;
+  for (int s = 0; s < 6; s++) {
     snprintf(buf, sizeof(buf), "%s %.1f kWh", names[s], hist.today_total(metric[s]));
     lv_label_set_text(labels[s], buf);
-  }
-  if (labels[6] != nullptr) {
-    if (show_ev)
-      lv_obj_remove_flag(labels[6], LV_OBJ_FLAG_HIDDEN);
-    else
-      lv_obj_add_flag(labels[6], LV_OBJ_FLAG_HIDDEN);
   }
 }
 
@@ -645,7 +557,7 @@ inline void refresh_week(Bars &solar, Bars &use, const History &hist, lv_obj_t *
   for (int i = 0; i < 7; i++) {
     const bool valid = d.week_key[i] != 0 && !std::isnan(d.week[i][W_SOLAR]);
     sv[i] = valid ? nz(d.week[i][W_SOLAR]) : 0.0f;
-    uv[i] = valid ? nz(d.week[i][W_HOME]) + nz(d.week[i][W_EV]) : 0.0f;
+    uv[i] = valid ? nz(d.week[i][W_HOME]) : 0.0f;
     peak = std::max(peak, std::max(sv[i], uv[i]));
     if (valid) {
       sum_home += uv[i];
@@ -678,49 +590,6 @@ inline void refresh_week(Bars &solar, Bars &use, const History &hist, lv_obj_t *
 }
 
 // ------------------------------------------------------------------------------------------------
-// EV charger as shown on screen: the real charger, or made-up values in demo mode
-// (demo mode only changes the display, never Home Assistant or the history).
-// state uses the hub's EvState numbers: 0 none, 1 unplugged, 2 plugged in, 3 charging,
-// 4 discharging, 5 fault, 6 unavailable.
-// ------------------------------------------------------------------------------------------------
-struct EvView {
-  bool show;
-  int state;
-  float power;  // W, positive = into the car
-  float soc;    // car battery %, NAN when unknown
-};
-
-inline EvView ev_view(bool demo, bool found, int state, float power, float soc) {
-  if (demo) {
-    // Slowly varying 7 kW charge with the car's battery creeping up
-    const float t = esphome::millis() / 1000.0f;
-    const float p = 7200.0f + 150.0f * sinf(t / 7.0f);
-    const float s = 42.0f + fmodf(t / 60.0f, 50.0f);
-    return {true, 3, p, s};
-  }
-  return {found, state, power, soc};
-}
-
-inline const char *ev_caption(int state) {
-  switch (state) {
-    case 1:
-      return "UNPLUGGED";
-    case 2:
-      return "PLUGGED IN";
-    case 3:
-      return "CHARGING";
-    case 4:
-      return "TO HOME";
-    case 5:
-      return "FAULT";
-    case 6:
-      return "OFFLINE";
-    default:
-      return "";
-  }
-}
-
-// ------------------------------------------------------------------------------------------------
 // Global UI state
 // ------------------------------------------------------------------------------------------------
 // Set once ui_init has built the screens. Theme and chart updates do nothing before then,
@@ -735,6 +604,5 @@ inline Bars week_solar_bars;
 inline Bars week_use_bars;
 inline RollingAvg house_avg;
 inline RollingAvg batt_avg;
-inline bool ev_demo = false;
 
 }  // namespace sigui

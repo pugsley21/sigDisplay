@@ -15,7 +15,6 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 - **Battery time remaining** while discharging, and **time to full** while charging
 - **Four history screens** - Power today, Solar today, Battery today and Last 7 days
 - **Dark and light themes**, remembered across restarts
-- **EV charger support (beta)** - Sigenergy AC (EVAC) and DC chargers are found automatically and appear on the live screen and in the history, with nothing to configure. See [EV chargers (beta)](#ev-chargers-beta)
 - **Off-grid banner** - the top bar turns red with OFF GRID during a power cut
 - **Auto-discovery** - finds the Sigenergy system on your network by itself and remembers it
 - **Home Assistant integration** - around 30 sensors plus settings for theme, screen mode and cycle interval
@@ -25,11 +24,11 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 
 | Screen | What it shows |
 |---|---|
-| **LIVE** | Power flow diagram, battery charge level and time left / time to full. With an EV charger, a car node appears top left |
-| **POWER TODAY** | Hour by hour: where energy came from (solar, battery, grid - above the line) and where it went (home, battery charging, export and EV - below the line), with totals for the day |
+| **LIVE** | Power flow diagram, battery charge level and time left / time to full |
+| **POWER TODAY** | Hour by hour: where energy came from (solar, battery, grid - above the line) and where it went (home, battery charging, export - below the line), with totals for the day |
 | **SOLAR TODAY** | Solar by hour, with yesterday shown as grey bars behind it, and today's total compared with yesterday at the same time of day |
 | **BATTERY TODAY** | Charge level by hour, the day's low point and when the battery reached full (or its peak), and energy in and out |
-| **LAST 7 DAYS** | Solar generated against energy used (home plus EV) for each of the last 7 days, the best solar day, and self-supply (the share of your use not bought from the grid) |
+| **LAST 7 DAYS** | Solar generated against energy used for each of the last 7 days, the best solar day, and self-supply (the share of your use not bought from the grid) |
 
 ![Power today screen](images/power-today.png)
 
@@ -62,7 +61,6 @@ History is saved to the display's flash every 15 minutes and at midnight, so a p
 | Reset display history | Clears all stored history |
 | Search for Sigenergy again | Forces a new network search (for example after replacing the inverter) |
 | Sigenergy address | The address the display is currently using |
-| EV demo | Shows made-up EV charging on the screen, to see the EV layout without a charger. Display only: Home Assistant sensors and history stay real. Turns itself off after a restart |
 
 ## Hardware
 
@@ -136,16 +134,6 @@ sigen:
   register_type: input  # change to "holding" if your system rejects input register reads
 ```
 
-### EV chargers
-
-```yaml
-sigen:
-  # ...
-  ev_charger: true            # default - set to false to stop looking for chargers
-  ac_charger_device_id: 2     # optional - skip the search and use these Modbus device IDs
-  dc_charger_device_id: 1
-```
-
 ### Auto-discovery
 
 With no `host:` set, the display scans its own subnet for anything listening on port 502, then confirms it is a Sigenergy plant by reading the running-state register at unit ID 247. The address it finds is saved, so later boots connect straight away. If that address stops answering three times in a row, it searches again. The first search takes about 20-30 seconds.
@@ -160,8 +148,6 @@ Check the device logs for lines starting with `[sigen]`.
 | `Cannot connect to ... - is Modbus TCP enabled?` | The address is right but nothing is answering on port 502. |
 | `answered with Modbus exception 0x01` | Found the system, but it wants holding registers. Set `register_type: holding`. |
 | `Registers ... not supported by this system, skipping them` | Older Sigenergy firmware without that register block. Everything else keeps working. |
-| `No EV charger found` | Normal without a charger. If you do have one, see [EV chargers (beta)](#ev-chargers-beta). |
-| `EV charger not answering, trying again in 60s` | The charger stopped answering. Solar, battery and grid keep updating; the car shows OFFLINE until it is back. |
 
 **The screen still shows the old version after an install.** Check the device log for `OTA rollback detected`. That means the new firmware crashed during startup and the ESP32 automatically went back to the previous version. Connect the board by USB, open the logs at https://web.esphome.io and install again to capture the crash message.
 
@@ -169,50 +155,19 @@ Check the device logs for lines starting with `[sigen]`.
 
 **Screen changes feel slow:** change both `animation: MOVE_LEFT` lines to `animation: NONE`.
 
-## EV chargers (beta)
-
-sigDisplay supports Sigenergy's own chargers: the **AC charger (EVAC)** and the **DC charger** module. Other brands (Tesla Wall Connector and so on) are not supported yet.
-
-![Live screen with an EV charging](images/live-ev.png)
-
-*Live screen while a car charges (rendered preview with sample values). The car's battery percentage under the icon only appears with a DC charger, because AC chargers cannot read it.*
-
-![Power today with EV charging](images/power-today-ev.png)
-
-*Power today with an evening charge. The EV row and purple bars only appear on systems with a charger.*
-
-**What you get with a charger:**
-
-- A car node on the live screen with charging power and status (CHARGING, PLUGGED IN, UNPLUGGED, TO HOME, FAULT, OFFLINE), with animated dots running to the car or, for vehicle-to-home on a DC charger, from it
-- EV energy on Power today and Last 7 days
-- Home Assistant entities: EV charging power, EV status, EV plugged in, EV session energy and EV battery (DC only), EV total energy, EV charger found and EV charger type
-- HOME shows the house on its own, with the car's power taken out, so the car is not counted twice
-
-**How chargers are found:** after connecting, the display checks Modbus device IDs from 1 upwards, the same way the Sigenergy Modbus integration for Home Assistant does: inverters (some with a DC charger) come first, then AC chargers. This takes a few seconds and runs again after a lost connection or when you press **Search for Sigenergy again**. If you add a charger later, press that button. Systems without a charger look exactly as they did before.
-
-**Beta status:** the charger code was written from the Sigenergy register map and tested against a simulated Sigenergy system, but not yet against a real charger. If you have one, please try it and [open an issue](https://github.com/pugsley21/sigDisplay/issues) with:
-
-1. The `[sigen]` lines from the device log just after startup (they show which device IDs were found).
-2. While the car is charging, the `EV check:` line that appears once a minute. It shows the raw total load, general load, charger power, solar and grid figures, which confirm whether the home figure is right.
-3. A photo of the live screen at the same time, and what the mySigen app shows for home and car.
-
-**Trying the beta:** download the files from the [v1.1.0-beta.1 pre-release](https://github.com/pugsley21/sigDisplay/releases/tag/v1.1.0-beta.1) and replace all of them (`sigdisplay.yaml`, `sigdisplay_ui.h` and `components/`), because the new screens and the new component go together. Your history carries over. To go back, install the v1.0.0 files again (history from the beta will start fresh).
-
-**Charger not found?** Set `ac_charger_device_id` (or `dc_charger_device_id`) under `sigen:` to the device ID your installer used. The Sigenergy integration for Home Assistant shows it.
-
 ## How it works
 
 - **`components/sigen/`** is a small Modbus TCP client written for ESPHome's ESP-IDF framework. It runs in its own FreeRTOS task, reads the Sigenergy plant registers in a handful of block reads every couple of seconds, and publishes them as ESPHome sensors.
 - **`sigdisplay_ui.h`** holds the screen logic: the dark/light palettes, the energy history (integrated from live power readings into hourly buckets, saved to flash), the bar charts and the battery time estimate.
 - **`sigdisplay.yaml`** lays out the screens with ESPHome's LVGL integration and wires everything together.
 
-Battery power is calculated as solar + grid - total load (minus any DC charger, which draws from the inverter's DC side), rather than read from the raw ESS power register, because the raw figure includes the system's own consumption and reads higher than the mySigen app. Battery time remaining is energy left above the discharge cut-off divided by the average home draw over the last five minutes; time to full uses the average charge rate.
+Battery power is calculated as solar + grid - home, rather than read from the raw ESS power register, because the raw figure includes the system's own consumption and reads higher than the mySigen app. Battery time remaining is energy left above the discharge cut-off divided by the average home draw over the last five minutes; time to full uses the average charge rate.
 
 Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
 ## Roadmap
 
-- EV chargers from other brands (Smart Port, Tesla Wall Connector) and a Car today screen
+- EV charger support (Sigenergy AC/DC, Smart Port, Tesla Wall Connector) and a Car today screen
 - Plain-language alert cards for system faults
 - Night dimming
 
