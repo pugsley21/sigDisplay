@@ -108,14 +108,24 @@ REGISTERS = {
     "load_power": (30284, S32, 1.0, _power()),
 }
 
-CONF_TOTAL_PV_POWER = "total_pv_power"
-CONF_BATTERY_POWER = "battery_power"
+# Derived values, worked out by the hub: key -> (setter, schema)
+DERIVED = {
+    "total_pv_power": ("set_total_pv_power_sensor", _power()),
+    "battery_power": ("set_battery_power_sensor", _power()),
+    # Total load minus any AC EV charger
+    "home_power": ("set_home_power_sensor", _power()),
+    # EV charger (AC and/or DC), positive = into the car
+    "ev_power": ("set_ev_power_sensor", _power()),
+    "ev_vehicle_soc": ("set_ev_vehicle_soc_sensor", _soc()),
+    "ev_session_energy": ("set_ev_session_energy_sensor", _kwh_measure()),
+    "ev_total_energy": ("set_ev_total_energy_sensor", _energy()),
+}
 
 _schema = {cv.GenerateID(CONF_SIGEN_ID): cv.use_id(SigenHub)}
 for _key, (_addr, _type, _scale, _sch) in REGISTERS.items():
     _schema[cv.Optional(_key)] = _sch
-_schema[cv.Optional(CONF_TOTAL_PV_POWER)] = _power()
-_schema[cv.Optional(CONF_BATTERY_POWER)] = _power()
+for _key, (_setter, _sch) in DERIVED.items():
+    _schema[cv.Optional(_key)] = _sch
 
 CONFIG_SCHEMA = cv.Schema(_schema)
 
@@ -126,9 +136,7 @@ async def to_code(config):
         if key in config:
             sens = await sensor.new_sensor(config[key])
             cg.add(hub.add_register_sensor(addr, typ, scale, sens))
-    if CONF_TOTAL_PV_POWER in config:
-        sens = await sensor.new_sensor(config[CONF_TOTAL_PV_POWER])
-        cg.add(hub.set_total_pv_power_sensor(sens))
-    if CONF_BATTERY_POWER in config:
-        sens = await sensor.new_sensor(config[CONF_BATTERY_POWER])
-        cg.add(hub.set_battery_power_sensor(sens))
+    for key, (setter, _sch) in DERIVED.items():
+        if key in config:
+            sens = await sensor.new_sensor(config[key])
+            cg.add(getattr(hub, setter)(sens))

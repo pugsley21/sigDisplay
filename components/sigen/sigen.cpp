@@ -13,6 +13,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <cmath>
 
 namespace esphome {
 namespace sigen {
@@ -82,6 +84,12 @@ void SigenHub::dump_config() {
   ESP_LOGCONFIG(TAG, "  Function code: 0x%02X", (unsigned) this->function_code_);
   ESP_LOGCONFIG(TAG, "  Poll interval: %ums", (unsigned) this->poll_interval_ms_);
   ESP_LOGCONFIG(TAG, "  Register sensors: %u", (unsigned) this->register_sensors_.size());
+  if (this->ac_unit_cfg_ != 0 || this->dc_unit_cfg_ != 0) {
+    ESP_LOGCONFIG(TAG, "  EV chargers: AC device %u, DC device %u (0 = none)", (unsigned) this->ac_unit_cfg_,
+                  (unsigned) this->dc_unit_cfg_);
+  } else {
+    ESP_LOGCONFIG(TAG, "  EV chargers: %s", this->ev_discovery_ ? "auto-detect" : "off");
+  }
 }
 
 std::string SigenHub::get_target() const {
@@ -118,6 +126,7 @@ bool SigenHub::ensure_connected_() {
     this->disconnect_();
     this->target_ip_.store(0);
     this->connect_failures_ = 0;
+    this->ev_scan_needed_ = true;
   }
 
   if (this->sock_ >= 0)
@@ -169,6 +178,12 @@ void SigenHub::run_task_() {
       continue;
     }
 
+    // Look for EV chargers once per connection (and again after a search or lost link)
+    if (this->ev_scan_needed_) {
+      this->ev_scan_needed_ = false;
+      this->discover_chargers_();
+    }
+
     this->work_have_.fill(false);
     bool io_ok = true;
     size_t blocks_read = 0;
@@ -206,14 +221,17 @@ void SigenHub::run_task_() {
       ESP_LOGW(TAG, "Connection to %s lost, reconnecting", this->get_target().c_str());
       this->disconnect_();
       this->set_link_state_(false);
+      this->ev_scan_needed_ = true;
       vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
       continue;
     }
 
     if (blocks_read > 0) {
+      this->poll_chargers_();
       xSemaphoreTake(this->lock_, portMAX_DELAY);
       this->shared_regs_ = this->work_regs_;
       this->shared_have_ = this->work_have_;
+      this->ev_shared_ = this->ev_work_;
       this->new_data_ = true;
       if (!this->link_up_) {
         this->link_up_ = true;
@@ -484,8 +502,8 @@ bool SigenHub::recv_all_(uint8_t *data, size_t len) {
   return true;
 }
 
-SigenHub::ReadResult SigenHub::read_registers_(uint16_t start, uint16_t count, uint16_t *out,
-                                               uint8_t &exception_code) {
+SigenHub::ReadResult SigenHub::read_unit_(uint8_t unit, uint16_t start, uint16_t count, uint16_t *out,
+                                          uint8_t &exception_code) {
   const uint16_t tid = ++this->transaction_id_;
 
   uint8_t req[12];
@@ -495,7 +513,7 @@ SigenHub::ReadResult SigenHub::read_registers_(uint16_t start, uint16_t count, u
   req[3] = 0;
   req[4] = 0;  // length = 6
   req[5] = 6;
-  req[6] = this->unit_id_;
+  req[6] = unit;
   req[7] = this->function_code_;
   req[8] = static_cast<uint8_t>(start >> 8);
   req[9] = static_cast<uint8_t>(start & 0xFF);
@@ -556,6 +574,7 @@ void SigenHub::loop() {
   if (have_new) {
     this->pub_regs_ = this->shared_regs_;
     this->pub_have_ = this->shared_have_;
+    this->ev_pub_ = this->ev_shared_;
     this->new_data_ = false;
   }
   const bool link_changed = this->link_changed_;
@@ -617,6 +636,274 @@ bool SigenHub::get_value_(uint16_t address, uint8_t type, double &out) const {
   return true;
 }
 
+static inline uint32_t u32_at(const uint16_t *r) { return (static_cast<uint32_t>(r[0]) << 16) | r[1]; }
+static inline int32_t s32_at(const uint16_t *r) { return static_cast<int32_t>(u32_at(r)); }
+
+const char *SigenHub::ev_state_text(EvState st) {
+  switch (st) {
+    case EV_UNPLUGGED:
+      return "Unplugged";
+    case EV_PLUGGED:
+      return "Plugged in";
+    case EV_CHARGING:
+      return "Charging";
+    case EV_DISCHARGING:
+      return "Discharging";
+    case EV_FAULT:
+      return "Fault";
+    case EV_UNAVAILABLE:
+      return "Unavailable";
+    default:
+      return "No charger";
+  }
+}
+
+bool SigenHub::reconnect_() {
+  this->disconnect_();
+  if (!this->host_.empty())
+    return this->connect_host_();
+  const uint32_t ip = this->target_ip_.load();
+  return ip != 0 && this->connect_ip_(ip);
+}
+
+// Reads one register from a device ID. A timeout leaves the stream out of step,
+// so the connection is reopened before anything else is read.
+SigenHub::ReadResult SigenHub::probe_unit_(uint8_t unit, uint16_t address) {
+  uint16_t v = 0;
+  uint8_t exc = 0;
+  ReadResult r = this->read_unit_(unit, address, 1, &v, exc);
+  if (r == ReadResult::IO_ERROR)
+    this->reconnect_();
+  return r;
+}
+
+// Same walk as the Sigenergy Modbus integration: device IDs from 1 upwards are inverters
+// (some with a DC charger module) followed by AC chargers. Stop at the first ID that answers
+// none of the checks.
+void SigenHub::discover_chargers_() {
+  uint8_t ac = this->ac_unit_cfg_;
+  uint8_t dc = this->dc_unit_cfg_;
+
+  if (this->ev_discovery_ && ac == 0 && dc == 0) {
+    ESP_LOGI(TAG, "Looking for EV chargers");
+    for (uint8_t id = 1; id <= MAX_DEVICE_ID && this->sock_ >= 0; id++) {
+      if (this->probe_unit_(id, DC_BASE + 1) == ReadResult::OK) {  // DC charger charging current
+        ESP_LOGI(TAG, "  Device %u: inverter with DC charger", (unsigned) id);
+        if (dc == 0)
+          dc = id;
+        continue;
+      }
+      if (this->sock_ < 0)
+        break;
+      if (this->probe_unit_(id, 30578) == ReadResult::OK) {  // inverter running state
+        ESP_LOGI(TAG, "  Device %u: inverter", (unsigned) id);
+        continue;
+      }
+      if (this->sock_ < 0)
+        break;
+      if (this->probe_unit_(id, AC_BASE) == ReadResult::OK) {  // AC charger system state
+        ESP_LOGI(TAG, "  Device %u: AC charger", (unsigned) id);
+        if (ac == 0)
+          ac = id;
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (ac == 0 && dc == 0) {
+    ESP_LOGI(TAG, "No EV charger found");
+  } else {
+    ESP_LOGI(TAG, "EV charger: AC device %u, DC device %u (0 = none)", (unsigned) ac, (unsigned) dc);
+  }
+  this->ev_work_.ac_unit = ac;
+  this->ev_work_.dc_unit = dc;
+  this->ev_work_.ac_ok = false;
+  this->ev_work_.dc_ok = false;
+  this->ev_failures_ = 0;
+  this->ev_retry_at_ = 0;
+}
+
+// Charger problems never take the plant data down: a charger that stops answering is
+// retried after a minute.
+bool SigenHub::poll_chargers_() {
+  EvRegs &w = this->ev_work_;
+  if (w.ac_unit == 0 && w.dc_unit == 0)
+    return true;
+  if (this->ev_retry_at_ != 0 && (int32_t) (millis() - this->ev_retry_at_) < 0)
+    return true;
+  this->ev_retry_at_ = 0;
+
+  bool io_ok = true;
+  uint8_t exc = 0;
+  if (w.ac_unit != 0 && this->sock_ >= 0) {
+    ReadResult r = this->read_unit_(w.ac_unit, AC_BASE, AC_SPAN, w.ac.data(), exc);
+    w.ac_ok = r == ReadResult::OK;
+    if (r == ReadResult::IO_ERROR)
+      io_ok = false;
+    else if (r == ReadResult::EXCEPTION)
+      ESP_LOGD(TAG, "AC charger answered with exception 0x%02X", (unsigned) exc);
+  }
+  if (io_ok && w.dc_unit != 0 && this->sock_ >= 0) {
+    ReadResult r = this->read_unit_(w.dc_unit, DC_BASE, DC_SPAN, w.dc.data(), exc);
+    w.dc_ok = r == ReadResult::OK;
+    if (r == ReadResult::IO_ERROR)
+      io_ok = false;
+    else if (r == ReadResult::EXCEPTION)
+      ESP_LOGD(TAG, "DC charger answered with exception 0x%02X", (unsigned) exc);
+  }
+
+  if (!io_ok) {
+    w.ac_ok = false;
+    w.dc_ok = false;
+    this->reconnect_();
+    if (++this->ev_failures_ >= 2) {
+      ESP_LOGW(TAG, "EV charger not answering, trying again in %us", (unsigned) (EV_BACKOFF_MS / 1000));
+      this->ev_retry_at_ = millis() + EV_BACKOFF_MS;
+      if (this->ev_retry_at_ == 0)
+        this->ev_retry_at_ = 1;
+      this->ev_failures_ = 0;
+    }
+    return false;
+  }
+  this->ev_failures_ = 0;
+  return true;
+}
+
+void SigenHub::publish_ev_() {
+  const EvRegs &e = this->ev_pub_;
+  const bool found = e.ac_unit != 0 || e.dc_unit != 0;
+  const bool found_changed = !this->ev_published_once_ || found != this->ev_found_;
+  this->ev_found_ = found;
+
+  EvState st = found ? EV_UNAVAILABLE : EV_NONE;
+  float power = NAN, soc = NAN, session = NAN, total = NAN;
+  this->ev_ac_power_ = 0;
+  this->ev_dc_power_ = 0;
+  // Priority when an AC and a DC charger are both present
+  auto rank = [](EvState s) -> int {
+    static const int order[] = {0, 2, 3, 5, 6, 4, 1};
+    return order[s];
+  };
+  auto merge = [&](EvState s) {
+    if (rank(s) > rank(st) || st == EV_UNAVAILABLE)
+      st = s;
+  };
+
+  if (e.ac_ok) {
+    const float p = (float) s32_at(&e.ac[3]);  // 32003, kW x1000 = W
+    const float t = (float) u32_at(&e.ac[1]) * 0.01f;
+    EvState s;
+    switch (e.ac[0]) {  // IEC 61851-1 state
+      case 2:  // B1
+      case 3:  // B2
+      case 4:  // C1
+        s = EV_PLUGGED;
+        break;
+      case 5:  // C2
+        s = EV_CHARGING;
+        break;
+      case 6:  // F
+      case 7:  // E
+        s = EV_FAULT;
+        break;
+      default:  // initialising, A1/A2
+        s = EV_UNPLUGGED;
+        break;
+    }
+    if (p > 100.0f && s != EV_FAULT)
+      s = EV_CHARGING;
+    merge(s);
+    this->ev_ac_power_ = p;
+    power = p;
+    total = t;
+  }
+
+  if (e.dc_ok) {
+    const float p = (float) s32_at(&e.dc[2]);  // 31502, kW x1000 = W
+    EvState s;
+    switch (e.dc[13]) {  // 31513 running state
+      case 0x00:
+        s = EV_UNPLUGGED;
+        break;
+      case 0x03:
+        s = p < -100.0f ? EV_DISCHARGING : EV_CHARGING;
+        break;
+      case 0x04:
+        s = EV_FAULT;
+        break;
+      case 0x07:
+        s = EV_UNAVAILABLE;
+        break;
+      default:  // occupied, preparing, scheduled, ended
+        s = EV_PLUGGED;
+        break;
+    }
+    merge(s);
+    this->ev_dc_power_ = p;
+    power = std::isnan(power) ? p : power + p;
+    soc = e.dc[4] * 0.1f;
+    session = (float) u32_at(&e.dc[5]) * 0.01f;
+    const float t = (float) u32_at(&e.dc[19]) * 0.01f;
+    total = std::isnan(total) ? t : total + t;
+    // No car connected: the vehicle SOC register is meaningless
+    if (s == EV_UNPLUGGED || s == EV_UNAVAILABLE)
+      soc = NAN;
+  }
+
+  if (found && !e.ac_ok && !e.dc_ok)
+    st = EV_UNAVAILABLE;
+
+  // A charger that briefly stops answering keeps its last power for the home and battery
+  // figures, so a dropout does not make the house look like it suddenly uses the car's power.
+  const uint32_t now = millis();
+  if (e.ac_ok) {
+    this->ev_ac_hold_ = this->ev_ac_power_;
+    this->ev_ac_hold_ms_ = now;
+  } else if (e.ac_unit != 0 && this->ev_ac_hold_ms_ != 0 && now - this->ev_ac_hold_ms_ < EV_HOLD_MS) {
+    this->ev_ac_power_ = this->ev_ac_hold_;
+  }
+  if (e.dc_ok) {
+    this->ev_dc_hold_ = this->ev_dc_power_;
+    this->ev_dc_hold_ms_ = now;
+  } else if (e.dc_unit != 0 && this->ev_dc_hold_ms_ != 0 && now - this->ev_dc_hold_ms_ < EV_HOLD_MS) {
+    this->ev_dc_power_ = this->ev_dc_hold_;
+  }
+
+  const EvState prev = this->ev_state_;
+  this->ev_state_ = st;
+  this->ev_power_ = power;
+  this->ev_soc_ = soc;
+
+  if (this->ev_power_sensor_ != nullptr && !std::isnan(power))
+    this->ev_power_sensor_->publish_state(power);
+  if (this->ev_soc_sensor_ != nullptr && !std::isnan(soc))
+    this->ev_soc_sensor_->publish_state(soc);
+  if (this->ev_session_sensor_ != nullptr && !std::isnan(session))
+    this->ev_session_sensor_->publish_state(session);
+  if (this->ev_total_sensor_ != nullptr && !std::isnan(total) && total > 0)
+    this->ev_total_sensor_->publish_state(total);
+
+#ifdef USE_BINARY_SENSOR
+  if (found_changed && this->ev_found_sensor_ != nullptr)
+    this->ev_found_sensor_->publish_state(found);
+  if (this->ev_plugged_sensor_ != nullptr && (found_changed || st != prev)) {
+    const bool plugged = st == EV_PLUGGED || st == EV_CHARGING || st == EV_DISCHARGING;
+    this->ev_plugged_sensor_->publish_state(plugged);
+  }
+#endif
+#ifdef USE_TEXT_SENSOR
+  if (this->ev_status_sensor_ != nullptr && (found_changed || st != prev))
+    this->ev_status_sensor_->publish_state(ev_state_text(st));
+  if (this->ev_type_sensor_ != nullptr && found_changed) {
+    const char *t = e.ac_unit && e.dc_unit ? "AC + DC" : (e.ac_unit ? "AC" : (e.dc_unit ? "DC" : "None"));
+    this->ev_type_sensor_->publish_state(t);
+  }
+#endif
+  (void) prev;
+  this->ev_published_once_ = true;
+}
+
 void SigenHub::publish_all_() {
   for (auto &rs : this->register_sensors_) {
     double v;
@@ -624,25 +911,48 @@ void SigenHub::publish_all_() {
       rs.sensor->publish_state(static_cast<float>(v * rs.scale));
   }
 
-  double pv = 0, tp = 0, grid = 0, load = 0, ess = 0;
+  this->publish_ev_();
+
+  double pv = 0, tp = 0, grid = 0, load = 0, ess = 0, gen_load = 0;
   const bool has_pv = this->get_value_(30035, REG_S32, pv);
   const bool has_tp = this->get_value_(30194, REG_S32, tp);
   const bool has_grid = this->get_value_(30005, REG_S32, grid);
   const bool has_load = this->get_value_(30284, REG_S32, load);
   const bool has_ess = this->get_value_(30037, REG_S32, ess);
+  const bool has_gen = this->get_value_(30282, REG_S32, gen_load);
 
   const double total_pv = (has_pv ? pv : 0.0) + (has_tp ? tp : 0.0);
 
   if (this->total_pv_power_sensor_ != nullptr && (has_pv || has_tp))
     this->total_pv_power_sensor_->publish_state(static_cast<float>(total_pv));
 
-  // Battery power derived as PV + grid - load (charging positive).
+  // Home = total load minus the AC charger, so the car is not counted twice
+  // (same approach as the Sigenergy Modbus integration).
+  if (this->home_power_sensor_ != nullptr && has_load)
+    this->home_power_sensor_->publish_state(static_cast<float>(std::max(load - this->ev_ac_power_, 0.0)));
+
+  // Battery power derived as PV + grid - load (charging positive). A DC charger draws from
+  // the inverter's DC side, outside the AC load, so it is taken off as well.
   // Raw ESS register 30037 includes the system's own draw, so it is only a fallback.
   if (this->battery_power_sensor_ != nullptr) {
     if ((has_pv || has_tp) && has_grid && has_load) {
-      this->battery_power_sensor_->publish_state(static_cast<float>(total_pv + grid - load));
+      this->battery_power_sensor_->publish_state(static_cast<float>(total_pv + grid - load - this->ev_dc_power_));
     } else if (has_ess) {
       this->battery_power_sensor_->publish_state(static_cast<float>(ess));
+    }
+  }
+
+  // Beta: log the raw numbers once a minute while a car is charging, so testers can confirm
+  // whether the Sigenergy total load includes the charger.
+  if (this->ev_found_ && std::fabs(this->ev_ac_power_ + this->ev_dc_power_) > 100.0f) {
+    const uint32_t now = millis();
+    if (now - this->ev_log_ms_ > 60000UL || this->ev_log_ms_ == 0) {
+      this->ev_log_ms_ = now;
+      ESP_LOGI(TAG,
+               "EV check: total load %.0f W, general load %.0f W, AC charger %.0f W, DC charger %.0f W, "
+               "PV %.0f W, grid %.0f W, ESS raw %.0f W",
+               has_load ? load : NAN, has_gen ? gen_load : NAN, this->ev_ac_power_, this->ev_dc_power_, total_pv,
+               has_grid ? grid : NAN, has_ess ? ess : NAN);
     }
   }
 }
