@@ -720,6 +720,19 @@ inline const char *ev_caption(int state) {
   }
 }
 
+// Temperature line on the live screen, e.g. "BAT 24°C". Caption colour, orange at or above hot.
+inline void temp_label(lv_obj_t *l, const char *name, float t, float hot, const Palette &p) {
+  if (std::isnan(t)) {
+    lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  char buf[24];
+  snprintf(buf, sizeof(buf), "%s %.0f\xC2\xB0" "C", name, t);
+  lv_label_set_text(l, buf);
+  fg(l, t >= hot ? p.status : p.caption);
+  lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
+}
+
 // ------------------------------------------------------------------------------------------------
 // Global UI state
 // ------------------------------------------------------------------------------------------------

@@ -71,6 +71,8 @@ class SigenHub : public Component {
   void set_battery_power_sensor(sensor::Sensor *s) { this->battery_power_sensor_ = s; }
   void set_home_power_sensor(sensor::Sensor *s) { this->home_power_sensor_ = s; }
   void set_ev_power_sensor(sensor::Sensor *s) { this->ev_power_sensor_ = s; }
+  void set_battery_temperature_sensor(sensor::Sensor *s) { this->battery_temp_sensor_ = s; }
+  void set_inverter_temperature_sensor(sensor::Sensor *s) { this->inverter_temp_sensor_ = s; }
   void set_ev_vehicle_soc_sensor(sensor::Sensor *s) { this->ev_soc_sensor_ = s; }
   void set_ev_session_energy_sensor(sensor::Sensor *s) { this->ev_session_sensor_ = s; }
   void set_ev_total_energy_sensor(sensor::Sensor *s) { this->ev_total_sensor_ = s; }
@@ -103,7 +105,7 @@ class SigenHub : public Component {
  protected:
   static constexpr uint16_t REG_BASE = 30000;
   static constexpr size_t REG_SPAN = 300;
-  static constexpr size_t NUM_RANGES = 7;
+  static constexpr size_t NUM_RANGES = 8;
   static constexpr uint32_t RECONNECT_DELAY_MS = 5000;
   static constexpr uint32_t SCAN_RETRY_DELAY_MS = 60000;
   static constexpr uint32_t SCAN_CONNECT_WINDOW_MS = 400;
@@ -127,6 +129,12 @@ class SigenHub : public Component {
     bool dc_ok{false};
     uint8_t ac_unit{0};
     uint8_t dc_unit{0};
+    // First inverter found (temperatures)
+    uint8_t inv_unit{0};
+    int16_t inv_temp{0};
+    int16_t inv_cell{0};
+    bool inv_temp_ok{false};
+    bool inv_cell_ok{false};
   };
 
   static void task_entry_(void *param);
@@ -148,6 +156,7 @@ class SigenHub : public Component {
   ReadResult probe_unit_(uint8_t unit, uint16_t address);
   void discover_chargers_();
   bool poll_chargers_();
+  void poll_inverter_();
   void publish_ev_();
   void set_link_state_(bool connected);
   bool get_value_(uint16_t address, uint8_t type, double &out) const;
@@ -166,6 +175,8 @@ class SigenHub : public Component {
   sensor::Sensor *battery_power_sensor_{nullptr};
   sensor::Sensor *home_power_sensor_{nullptr};
   sensor::Sensor *ev_power_sensor_{nullptr};
+  sensor::Sensor *battery_temp_sensor_{nullptr};
+  sensor::Sensor *inverter_temp_sensor_{nullptr};
   sensor::Sensor *ev_soc_sensor_{nullptr};
   sensor::Sensor *ev_session_sensor_{nullptr};
   sensor::Sensor *ev_total_sensor_{nullptr};
@@ -186,6 +197,7 @@ class SigenHub : public Component {
   bool ev_scan_needed_{true};
   uint8_t ev_failures_{0};
   uint32_t ev_retry_at_{0};
+  uint32_t inv_next_ms_{0};
   EvRegs ev_work_;
   // Shared copy (lock_) and main-loop copy
   EvRegs ev_shared_;
