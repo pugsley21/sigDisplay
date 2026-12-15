@@ -2,22 +2,65 @@
 
 A live solar, battery, grid and home energy display for **Sigenergy** systems, built with [ESPHome](https://esphome.io) on a cheap 4.3" ESP32-S3 touchscreen.
 
-It talks to the Sigenergy system directly over **Modbus TCP** on your local network. No cloud, no app, no account, and it keeps working when the internet is down. Home Assistant is optional: the display runs standalone, and if you do have HA, every reading also shows up there as a sensor.
+It talks to the Sigenergy system directly over **Modbus TCP** on your local network. No cloud, no app, no account, and it keeps working when the internet is down. Home Assistant is optional: the display runs standalone, and if you do have HA, every reading and setting also shows up there.
 
-![sigDisplay preview](images/preview.png)
+![sigDisplay live screen](images/preview.png)
 
-*Rendered preview of the main screen with sample values. The dots animate along each line in the direction energy is flowing.*
+*Live screen (rendered preview with sample values). The dots animate along each line in the direction energy is flowing.*
 
 ## Features
 
-- **Live power flow diagram** - solar, grid, home and battery around a central junction
-- **Animated flow** - dots travel in the direction energy is moving and speed up with power
+- **Live power flow diagram** - solar, grid, home and battery around a central junction, with animated dots showing which way energy is moving (faster dots = more power)
 - **Import / export and charge / discharge** shown at a glance
-- **Battery state of charge**
+- **Battery time remaining** while discharging, and **time to full** while charging
+- **Four history screens** - Power today, Solar today, Battery today and Last 7 days
+- **Dark and light themes**, remembered across restarts
 - **Off-grid banner** - the top bar turns red with OFF GRID during a power cut
 - **Auto-discovery** - finds the Sigenergy system on your network by itself and remembers it
-- **Home Assistant sensors** - around 30 entities including lifetime energy counters, alarms, SOH and cut-off SOCs
+- **Home Assistant integration** - around 30 sensors plus settings for theme, screen mode and cycle interval
 - **Over-the-air updates** after the first flash
+
+## Screens
+
+| Screen | What it shows |
+|---|---|
+| **LIVE** | Power flow diagram, battery charge level and time left / time to full |
+| **POWER TODAY** | Hour by hour: where energy came from (solar, battery, grid - above the line) and where it went (home, battery charging, export - below the line), with totals for the day |
+| **SOLAR TODAY** | Solar by hour, with yesterday shown as grey bars behind it, and today's total compared with yesterday at the same time of day |
+| **BATTERY TODAY** | Charge level by hour, the day's low point and when the battery reached full (or its peak), and energy in and out |
+| **LAST 7 DAYS** | Solar generated against energy used for each of the last 7 days, the best solar day, and self-supply (the share of your use not bought from the grid) |
+
+![Power today screen](images/power-today.png)
+
+*Power today (rendered preview with sample values).*
+
+## Using the display
+
+- **Tap** anywhere to go to the next screen: LIVE, POWER TODAY, SOLAR TODAY, BATTERY TODAY, LAST 7 DAYS, then back to LIVE.
+- **Long press** (hold for about a second) to switch between dark and light mode. The theme changes **when you let go**, not while you are still holding.
+
+The top bar shows the current screen, the time, and **NO LINK** if the display has lost contact with the Sigenergy system.
+
+### History
+
+The history screens are built from the display's own readings, so they start empty when you first install sigDisplay:
+
+- Hourly bars fill in from the moment it starts running.
+- The comparison with yesterday starts working on the second day.
+- LAST 7 DAYS gains one day at each midnight.
+
+History is saved to the display's flash every 15 minutes and at midnight, so a power cut loses at most 15 minutes. Whole days with the display switched off show as `--`.
+
+### Home Assistant controls
+
+| Entity | Purpose |
+|---|---|
+| Dark mode | Switch between dark and light themes (stays in sync with the long press) |
+| Screen mode | **By tap** (default), **Cycle** (change screens automatically), or **Live only** (stay on the live screen; taps do nothing, long press still works) |
+| Cycle interval | 10, 20, 30 or 60 seconds between screens in Cycle mode |
+| Reset display history | Clears all stored history |
+| Search for Sigenergy again | Forces a new network search (for example after replacing the inverter) |
+| Sigenergy address | The address the display is currently using |
 
 ## Hardware
 
@@ -41,6 +84,7 @@ The board comes in three versions. Choose the **C** (capacitive touch) option. T
    ```
    esphome/
      sigdisplay.yaml
+     sigdisplay_ui.h          <- next to the YAML, not inside components/
      components/
        sigen/
          __init__.py
@@ -50,11 +94,11 @@ The board comes in three versions. Choose the **C** (capacitive touch) option. T
          sigen.h
    ```
 
-   Make sure `__init__.py` keeps its double underscores on both sides.
+   Make sure `__init__.py` keeps its double underscores on both sides. If you copy files from Windows, check they have not picked up a hidden `.txt` extension.
 
 2. **Add your WiFi details** to `secrets.yaml` (see `secrets.yaml.example`).
 
-3. **Set your time zone** in the `time:` section of `sigdisplay.yaml` (it defaults to `Australia/Adelaide`).
+3. **Set your time zone** in the `time:` section of `sigdisplay.yaml` (it defaults to `Australia/Adelaide`). This matters for the history screens, which roll over at local midnight.
 
 4. **First flash over USB.** Either:
    - Open https://web.esphome.io, connect the board, click **Prepare for first use**, set up WiFi, then adopt it in ESPHome Builder and install `sigdisplay.yaml` wirelessly, or
@@ -80,11 +124,6 @@ sigen:
 
 With no `host:` set, the display scans its own subnet for anything listening on port 502, then confirms it is a Sigenergy plant by reading the running-state register at unit ID 247. The address it finds is saved, so later boots connect straight away. If that address stops answering three times in a row, it searches again. The first search takes about 20-30 seconds.
 
-In Home Assistant you also get:
-
-- **Search for Sigenergy again** - a button that forces a new search (useful after replacing the inverter)
-- **Sigenergy address** - the address currently in use
-
 ## Troubleshooting
 
 Check the device logs for lines starting with `[sigen]`.
@@ -96,25 +135,27 @@ Check the device logs for lines starting with `[sigen]`.
 | `answered with Modbus exception 0x01` | Found the system, but it wants holding registers. Set `register_type: holding`. |
 | `Registers ... not supported by this system, skipping them` | Older Sigenergy firmware without that register block. Everything else keeps working. |
 
-On screen, **NO LINK** in the top bar means the display has lost contact with the Sigenergy system.
+**The screen still shows the old version after an install.** Check the device log for `OTA rollback detected`. That means the new firmware crashed during startup and the ESP32 automatically went back to the previous version. Connect the board by USB, open the logs at https://web.esphome.io and install again to capture the crash message.
 
-If text is upside down, change `rotation: 180` to `0` under `lvgl:`. If touches land in the mirror-image position, set both `mirror_x` and `mirror_y` to `false` under `touchscreen:`.
+**Text is upside down:** change `rotation: 180` to `0` under `lvgl:`. **Touches land in the mirror-image position:** set both `mirror_x` and `mirror_y` to `false` under `touchscreen:`.
+
+**Screen changes feel slow:** change both `animation: MOVE_LEFT` lines to `animation: NONE`.
 
 ## How it works
 
-The `sigen` external component (in `components/sigen/`) is a small Modbus TCP client written for ESPHome's ESP-IDF framework. It runs in its own FreeRTOS task, reads the Sigenergy plant registers in a handful of block reads every couple of seconds, and publishes them as ESPHome sensors. The display is built with ESPHome's LVGL integration.
+- **`components/sigen/`** is a small Modbus TCP client written for ESPHome's ESP-IDF framework. It runs in its own FreeRTOS task, reads the Sigenergy plant registers in a handful of block reads every couple of seconds, and publishes them as ESPHome sensors.
+- **`sigdisplay_ui.h`** holds the screen logic: the dark/light palettes, the energy history (integrated from live power readings into hourly buckets, saved to flash), the bar charts and the battery time estimate.
+- **`sigdisplay.yaml`** lays out the screens with ESPHome's LVGL integration and wires everything together.
 
-Battery power is calculated as solar + grid - home, rather than read from the raw ESS power register, because the raw figure includes the system's own consumption and reads higher than the mySigen app.
+Battery power is calculated as solar + grid - home, rather than read from the raw ESS power register, because the raw figure includes the system's own consumption and reads higher than the mySigen app. Battery time remaining is energy left above the discharge cut-off divided by the average home draw over the last five minutes; time to full uses the average charge rate.
 
 Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
 ## Roadmap
 
-- Today's history (hourly chart) and last 7 days
-- Battery time remaining / time to full
-- EV charger support (Sigenergy AC/DC, Smart Port, Tesla Wall Connector)
+- EV charger support (Sigenergy AC/DC, Smart Port, Tesla Wall Connector) and a Car today screen
 - Plain-language alert cards for system faults
-- Night dimming and screen cycling
+- Night dimming
 
 ## Credits
 

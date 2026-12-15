@@ -3,6 +3,12 @@ esphome:
   friendly_name: sigDisplay
   min_version: 2026.4.0
   name_add_mac_suffix: false
+  includes:
+    - sigdisplay_ui.h
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: ui_init
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -45,6 +51,18 @@ wifi:
 
 captive_portal:
 
+globals:
+  - id: dark_mode
+    type: bool
+    restore_value: true
+    initial_value: 'true'
+  - id: touch_start_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: last_page_change_ms
+    type: uint32_t
+    initial_value: '0'
+
 time:
   - platform: sntp
     id: sntp_time
@@ -81,12 +99,240 @@ sigen:
   update_interval: 2s
   register_type: input
 
+script:
+  # One-time UI setup after boot: history, charts, theme
+  - id: ui_init
+    then:
+      - lambda: |-
+          #define O(x) ((lv_obj_t *) (x))
+          sigui::history.begin();
+
+          static const bool power_down[6] = {false, false, false, true, true, true};
+          static const bool up1[1] = {false};
+          sigui::power_bars.create(O(id(pw_chart)), 440, 170, 24, 6, power_down, 0.5f, 0.7f, 0.15f, true);
+          sigui::solar_yday_bars.create(O(id(so_chart)), 440, 158, 24, 1, up1, 1.0f, 0.78f, 0.11f, true);
+          sigui::solar_today_bars.create(O(id(so_chart)), 440, 158, 24, 1, up1, 1.0f, 0.5f, 0.25f, false);
+          sigui::soc_bars.create(O(id(ba_chart)), 440, 152, 24, 1, up1, 1.0f, 0.7f, 0.15f, true);
+          sigui::week_solar_bars.create(O(id(wk_chart)), 440, 156, 7, 1, up1, 1.0f, 0.34f, 0.14f, true);
+          sigui::week_use_bars.create(O(id(wk_chart)), 440, 156, 7, 1, up1, 1.0f, 0.34f, 0.52f, false);
+          sigui::ui_ready = true;
+          #undef O
+      - script.execute: apply_theme
+      - script.execute: refresh_charts
+
+  # Applies the dark or light palette to every themed widget
+  - id: apply_theme
+    mode: restart
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          #define O(x) ((lv_obj_t *) (x))
+          const sigui::Palette p = sigui::palette(id(dark_mode));
+
+          // Page backgrounds
+          lv_obj_t *pages[] = {O(id(live_bg)), O(id(pw_bg)), O(id(so_bg)), O(id(ba_bg)), O(id(wk_bg))};
+          for (lv_obj_t *o : pages) {
+            sigui::bg(o, p.bg);
+            sigui::bg(lv_obj_get_screen(o), p.bg);
+          }
+
+          // Top bar
+          sigui::bg(O(id(top_bar)), p.bar);
+          sigui::fg(O(id(lbl_title)), p.brand);
+          sigui::fg(O(id(lbl_status)), p.status);
+          sigui::fg(O(id(lbl_clock)), p.clock);
+
+          // Live screen: lines and junction
+          // line widgets are wrapped by ESPHome (LvLineType) - the LVGL object is ->obj
+          lv_obj_t *lines[] = {id(line_s)->obj, id(line_g)->obj, id(line_b)->obj, id(line_h)->obj};
+          for (lv_obj_t *l : lines)
+            sigui::line_col(l, p.line);
+          sigui::bg(O(id(junction)), p.junc);
+
+          // Live screen: nodes
+          struct Node { lv_obj_t *node; lv_obj_t *icon; uint32_t c; };
+          Node nodes[] = {
+            {O(id(node_s)), O(id(icon_s)), p.solar},
+            {O(id(node_g)), O(id(icon_g)), p.grid},
+            {O(id(node_h)), O(id(icon_h)), p.home},
+            {O(id(node_b)), O(id(icon_b)), p.batt},
+          };
+          for (auto &n : nodes) {
+            sigui::bg(n.node, p.node_bg);
+            sigui::border(n.node, n.c);
+            sigui::fg(n.icon, n.c);
+          }
+
+          // Live screen: values
+          sigui::fg(O(id(lbl_solar)), p.solar);
+          sigui::fg(O(id(lbl_grid)), p.grid);
+          sigui::fg(O(id(lbl_home)), p.home);
+          sigui::fg(O(id(lbl_bat_soc)), p.batt);
+
+          // Live screen: flow dots
+          struct DotSet { lv_obj_t *d[3]; uint32_t c; };
+          DotSet dots[] = {
+            {{O(id(dot_s0)), O(id(dot_s1)), O(id(dot_s2))}, p.solar},
+            {{O(id(dot_g0)), O(id(dot_g1)), O(id(dot_g2))}, p.grid},
+            {{O(id(dot_b0)), O(id(dot_b1)), O(id(dot_b2))}, p.batt},
+            {{O(id(dot_h0)), O(id(dot_h1)), O(id(dot_h2))}, p.home},
+          };
+          for (auto &s : dots)
+            for (lv_obj_t *d : s.d)
+              sigui::bg(d, s.c);
+
+          // Captions on every screen
+          lv_obj_t *caps[] = {
+            O(id(cap_solar)), O(id(lbl_grid_cap)), O(id(cap_home)), O(id(lbl_bat_pwr)), O(id(lbl_bat_eta)),
+            O(id(pw_in)), O(id(pw_out)), O(id(pw_h0)), O(id(pw_h6)), O(id(pw_h12)), O(id(pw_h18)), O(id(pw_h24)),
+            O(id(so_cap)), O(id(so_vs)), O(id(so_leg)), O(id(so_h0)), O(id(so_h6)), O(id(so_h12)), O(id(so_h18)), O(id(so_h24)),
+            O(id(ba_cap)), O(id(ba_flow)), O(id(ba_100)), O(id(ba_h0)), O(id(ba_h6)), O(id(ba_h12)), O(id(ba_h18)), O(id(ba_h24)),
+            O(id(wk_cap)), O(id(wk_d0)), O(id(wk_d1)), O(id(wk_d2)), O(id(wk_d3)), O(id(wk_d4)), O(id(wk_d5)), O(id(wk_d6)),
+          };
+          for (lv_obj_t *c : caps)
+            sigui::fg(c, p.caption);
+
+          // Main text on chart screens
+          lv_obj_t *texts[] = {O(id(so_pct)), O(id(ba_low)), O(id(ba_high)), O(id(wk_best))};
+          for (lv_obj_t *t : texts)
+            sigui::fg(t, p.text);
+
+          // Power today legend
+          sigui::fg(O(id(pw_l0)), p.solar);
+          sigui::fg(O(id(pw_l1)), p.batt);
+          sigui::fg(O(id(pw_l2)), p.grid);
+          sigui::fg(O(id(pw_l3)), p.home);
+          sigui::fg(O(id(pw_l4)), p.charge);
+          sigui::fg(O(id(pw_l5)), p.export_c);
+
+          // Big numbers on chart screens
+          sigui::fg(O(id(so_total)), p.solar);
+          sigui::fg(O(id(ba_soc)), p.batt);
+          sigui::fg(O(id(wk_self)), p.batt);
+          sigui::fg(O(id(wk_leg_s)), p.solar);
+          sigui::fg(O(id(wk_leg_u)), p.home);
+
+          // Chart colours
+          const uint32_t power_cols[6] = {p.solar, p.batt, p.grid, p.home, p.charge, p.export_c};
+          sigui::power_bars.set_colors(power_cols, p.line);
+          const uint32_t solar_col[1] = {p.solar};
+          const uint32_t ghost_col[1] = {p.ghost};
+          const uint32_t batt_col[1] = {p.batt};
+          const uint32_t home_col[1] = {p.home};
+          sigui::solar_yday_bars.set_colors(ghost_col, p.line);
+          sigui::solar_today_bars.set_colors(solar_col, p.line);
+          sigui::soc_bars.set_colors(batt_col, p.line);
+          sigui::week_solar_bars.set_colors(solar_col, p.line);
+          sigui::week_use_bars.set_colors(home_col, p.line);
+          #undef O
+
+  # Redraws the four history screens from the stored history
+  - id: refresh_charts
+    mode: restart
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          #define O(x) ((lv_obj_t *) (x))
+          lv_obj_t *pw[6] = {O(id(pw_l0)), O(id(pw_l1)), O(id(pw_l2)), O(id(pw_l3)), O(id(pw_l4)), O(id(pw_l5))};
+          sigui::refresh_power(sigui::power_bars, sigui::history, pw);
+
+          sigui::refresh_solar(sigui::solar_today_bars, sigui::solar_yday_bars, sigui::history, id(sntp_time).now(),
+                               O(id(so_total)), O(id(so_vs)), O(id(so_pct)));
+
+          sigui::refresh_battery(sigui::soc_bars, sigui::history, id(battery_soc).state, id(charge_cutoff_soc).state,
+                                 O(id(ba_soc)), O(id(ba_low)), O(id(ba_high)), O(id(ba_flow)));
+
+          lv_obj_t *days[7] = {O(id(wk_d0)), O(id(wk_d1)), O(id(wk_d2)), O(id(wk_d3)), O(id(wk_d4)), O(id(wk_d5)), O(id(wk_d6))};
+          sigui::refresh_week(sigui::week_solar_bars, sigui::week_use_bars, sigui::history, O(id(wk_self)), O(id(wk_best)), days);
+          #undef O
+
+  # Long press: switch between dark and light
+  - id: toggle_theme
+    then:
+      - lambda: |-
+          id(dark_mode) = !id(dark_mode);
+          id(dark_mode_switch).publish_state(id(dark_mode));
+      - script.execute: apply_theme
+
+  # Tap: next screen (unless the screen mode is "Live only")
+  - id: next_screen
+    then:
+      - if:
+          condition:
+            lambda: 'return id(screen_mode).active_index().value_or(0) != 2;'
+          then:
+            - lvgl.page.next:
+                animation: MOVE_LEFT
+                time: 250ms
+            - lambda: 'id(last_page_change_ms) = millis();'
+
+switch:
+  - platform: template
+    name: "Dark mode"
+    id: dark_mode_switch
+    icon: mdi:theme-light-dark
+    # Do not run turn_on/turn_off at boot - the saved choice comes back via the dark_mode global
+    restore_mode: DISABLED
+    lambda: 'return id(dark_mode);'
+    turn_on_action:
+      - globals.set:
+          id: dark_mode
+          value: 'true'
+      - script.execute: apply_theme
+    turn_off_action:
+      - globals.set:
+          id: dark_mode
+          value: 'false'
+      - script.execute: apply_theme
+
+select:
+  - platform: template
+    name: "Screen mode"
+    id: screen_mode
+    icon: mdi:monitor-dashboard
+    entity_category: config
+    options:
+      - "By tap"
+      - "Cycle"
+      - "Live only"
+    initial_option: "By tap"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return i == 2;'
+          then:
+            - lvgl.page.show: page_live
+  - platform: template
+    name: "Cycle interval"
+    id: cycle_interval
+    icon: mdi:timer-outline
+    entity_category: config
+    options:
+      - "10s"
+      - "20s"
+      - "30s"
+      - "60s"
+    initial_option: "20s"
+    optimistic: true
+    restore_value: true
+
 button:
   - platform: template
     name: "Search for Sigenergy again"
     entity_category: config
     on_press:
       - lambda: 'id(sigen_hub).request_rescan();'
+  - platform: template
+    name: "Reset display history"
+    entity_category: config
+    icon: mdi:history
+    on_press:
+      - lambda: 'sigui::history.reset();'
+      - script.execute: refresh_charts
 
 text_sensor:
   - platform: template
@@ -101,6 +347,10 @@ interval:
   - interval: 40ms
     then:
       - lambda: |-
+          // Only animate while the live screen is showing
+          if (lv_obj_get_screen((lv_obj_t *) id(dot_s0)) != lv_screen_active())
+            return;
+
           static float phase[4] = {0.0f, 0.0f, 0.0f, 0.0f};
           // Each segment runs node end -> junction end
           static const float seg[4][4] = {
@@ -167,6 +417,28 @@ interval:
             }
           }
 
+  # Screen cycling when the screen mode is "Cycle"
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (id(screen_mode).active_index().value_or(0) != 1)
+                return false;
+              static const uint32_t secs[] = {10, 20, 30, 60};
+              const size_t idx = std::min<size_t>(id(cycle_interval).active_index().value_or(1), 3);
+              return millis() - id(last_page_change_ms) >= secs[idx] * 1000UL;
+          then:
+            - lvgl.page.next:
+                animation: MOVE_LEFT
+                time: 250ms
+            - lambda: 'id(last_page_change_ms) = millis();'
+
+  # Redraw the history screens once a minute
+  - interval: 60s
+    then:
+      - script.execute: refresh_charts
+
 sensor:
   - platform: sigen
     sigen_id: sigen_hub
@@ -203,9 +475,15 @@ sensor:
               if (x < -50) return std::string("EXPORT");
               return std::string("GRID");
     battery_power:
+      # Published last in each poll, so every other reading is current here
       name: "Battery power"
       id: battery_power
       on_value:
+        - lambda: |-
+            sigui::house_avg.add(id(house_power).state);
+            sigui::batt_avg.add(x);
+            sigui::history.sample(id(sntp_time).now(), id(solar_power).state, id(grid_power).state, x,
+                                  id(house_power).state, id(battery_soc).state);
         - lvgl.label.update:
             id: lbl_bat_pwr
             text: !lambda |-
@@ -213,6 +491,12 @@ sensor:
               const char *dir = x > 50 ? "CHARGING" : (x < -50 ? "DISCHARGING" : "IDLE");
               snprintf(buf, sizeof(buf), "%.2f kW  %s", fabsf(x) / 1000.0f, dir);
               return std::string(buf);
+        - lvgl.label.update:
+            id: lbl_bat_eta
+            text: !lambda |-
+              return sigui::battery_eta(id(battery_soc).state, x, id(battery_capacity).state,
+                                        id(discharge_cutoff_soc).state, id(charge_cutoff_soc).state,
+                                        sigui::house_avg.avg(), sigui::batt_avg.avg());
     ess_power:
       name: "ESS power (raw)"
       id: ess_power_raw
@@ -315,8 +599,8 @@ binary_sensor:
         - lvgl.label.update:
             id: lbl_status
             text: !lambda |-
-              if (x) return std::string("SIGENERGY");
-              return std::string("NO LINK - ") + id(sigen_hub).get_target();
+              if (x) return std::string("");
+              return std::string("NO LINK");
 
 i2c:
   - id: bus_a
@@ -463,258 +747,524 @@ touchscreen:
     transform:
       mirror_x: true
       mirror_y: true
+    on_touch:
+      - lambda: 'id(touch_start_ms) = millis();'
+    # Tap = next screen, long press (0.8 s) = dark / light
+    on_release:
+      - if:
+          condition:
+            lambda: 'return millis() - id(touch_start_ms) >= 800;'
+          then:
+            - script.execute: toggle_theme
+          else:
+            - script.execute: next_screen
 
 lvgl:
   displays: my_display
   touchscreens: touch
   rotation: 180
-  widgets:
-    - obj:
-        id: live_bg
-        x: 0
-        y: 0
-        width: 480
-        height: 272
-        bg_color: 0x000000
-        border_width: 0
-        radius: 0
-        pad_all: 0
-        scrollable: false
-        widgets:
-          # ---------- Top bar ----------
-          - obj:
-              id: top_bar
-              x: 0
-              y: 0
-              width: 480
-              height: 26
-              bg_color: 0x111111
-              border_width: 0
-              radius: 0
-              pad_all: 0
-              scrollable: false
-          - label:
-              id: lbl_status
-              x: 10
-              y: 5
-              text: "SEARCHING..."
-              text_color: 0xFFB000
-              text_font: montserrat_14
-          - label:
-              id: lbl_clock
-              x: 426
-              y: 5
-              text: "--:--"
-              text_color: 0xBDBDBD
-              text_font: montserrat_14
+  # Paint the display and every page black so the default light theme never shows through
+  disp_bg_color: 0x000000
+  bg_color: 0x000000
+  bg_opa: COVER
 
-          # ---------- Flow lines ----------
-          - line:
-              points:
-                - 240, 90
-                - 240, 142
-              line_width: 3
-              line_color: 0x303030
-          - line:
-              points:
-                - 98, 148
-                - 234, 148
-              line_width: 3
-              line_color: 0x303030
-          - line:
-              points:
-                - 240, 154
-                - 240, 200
-              line_width: 3
-              line_color: 0x303030
-          - line:
-              points:
-                - 246, 148
-                - 382, 148
-              line_width: 3
-              line_color: 0x303030
+  # ---------- Shown on top of every screen ----------
+  top_layer:
+    widgets:
+      - obj:
+          id: top_bar
+          x: 0
+          y: 0
+          width: 480
+          height: 26
+          bg_color: 0x111111
+          bg_opa: COVER
+          border_width: 0
+          radius: 0
+          pad_all: 0
+          scrollable: false
+          clickable: false
+      - label:
+          id: lbl_title
+          x: 10
+          y: 5
+          text: "sigDisplay - LIVE"
+          text_color: 0xFFB000
+          text_font: montserrat_14
+      - label:
+          id: lbl_status
+          x: 300
+          y: 5
+          width: 110
+          text_align: RIGHT
+          text: "SEARCHING"
+          text_color: 0xFFB000
+          text_font: montserrat_14
+      - label:
+          id: lbl_clock
+          x: 426
+          y: 5
+          text: "--:--"
+          text_color: 0xBDBDBD
+          text_font: montserrat_14
+      - obj:
+          id: offgrid_banner
+          x: 0
+          y: 0
+          width: 480
+          height: 26
+          bg_color: 0xC62828
+          bg_opa: COVER
+          border_width: 0
+          radius: 0
+          pad_all: 0
+          scrollable: false
+          clickable: false
+          hidden: true
+          widgets:
+            - label:
+                align: CENTER
+                text: "OFF GRID"
+                text_color: 0xFFFFFF
+                text_font: montserrat_14
 
-          # Junction
-          - obj:
-              x: 234
-              y: 142
-              width: 12
-              height: 12
-              radius: 6
-              bg_color: 0x505050
-              border_width: 0
-              pad_all: 0
-              scrollable: false
+  pages:
+    # =====================================================================================
+    # LIVE
+    # =====================================================================================
+    - id: page_live
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - LIVE"
+      widgets:
+        - obj:
+            id: live_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              # ---------- Flow lines ----------
+              - line:
+                  id: line_s
+                  points:
+                    - 240, 90
+                    - 240, 142
+                  line_width: 3
+                  line_color: 0x303030
+              - line:
+                  id: line_g
+                  points:
+                    - 98, 148
+                    - 234, 148
+                  line_width: 3
+                  line_color: 0x303030
+              - line:
+                  id: line_b
+                  points:
+                    - 240, 154
+                    - 240, 200
+                  line_width: 3
+                  line_color: 0x303030
+              - line:
+                  id: line_h
+                  points:
+                    - 246, 148
+                    - 382, 148
+                  line_width: 3
+                  line_color: 0x303030
 
-          # ---------- Nodes ----------
-          # Solar (top)
-          - obj:
-              x: 212
-              y: 34
-              width: 56
-              height: 56
-              radius: 28
-              bg_color: 0x111111
-              border_width: 2
-              border_color: 0xFFC107
-              pad_all: 0
-              scrollable: false
-              widgets:
-                - label:
-                    align: CENTER
-                    text: "\U000F0A72"
-                    text_font: mdi_icons
-                    text_color: 0xFFC107
-          - label:
-              id: lbl_solar
-              x: 280
-              y: 42
-              text: "-- kW"
-              text_color: 0xFFC107
-              text_font: montserrat_24
-          - label:
-              x: 280
-              y: 70
-              text: "SOLAR"
-              text_color: 0x808080
-              text_font: montserrat_14
+              # Junction
+              - obj:
+                  id: junction
+                  x: 234
+                  y: 142
+                  width: 12
+                  height: 12
+                  radius: 6
+                  bg_color: 0x505050
+                  bg_opa: COVER
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
 
-          # Grid (left)
-          - obj:
-              x: 42
-              y: 120
-              width: 56
-              height: 56
-              radius: 28
-              bg_color: 0x111111
-              border_width: 2
-              border_color: 0x42A5F5
-              pad_all: 0
-              scrollable: false
-              widgets:
-                - label:
-                    align: CENTER
-                    text: "\U000F0D3E"
-                    text_font: mdi_icons
-                    text_color: 0x42A5F5
-          - label:
-              id: lbl_grid
-              x: 10
-              y: 182
-              width: 120
-              text_align: CENTER
-              text: "-- kW"
-              text_color: 0x42A5F5
-              text_font: montserrat_20
-          - label:
-              id: lbl_grid_cap
-              x: 10
-              y: 206
-              width: 120
-              text_align: CENTER
-              text: "GRID"
-              text_color: 0x808080
-              text_font: montserrat_14
+              # ---------- Nodes ----------
+              # Solar (top)
+              - obj:
+                  id: node_s
+                  x: 212
+                  y: 34
+                  width: 56
+                  height: 56
+                  radius: 28
+                  bg_color: 0x111111
+                  bg_opa: COVER
+                  border_width: 2
+                  border_color: 0xFFC107
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  widgets:
+                    - label:
+                        id: icon_s
+                        align: CENTER
+                        text: "\U000F0A72"
+                        text_font: mdi_icons
+                        text_color: 0xFFC107
+              - label:
+                  id: lbl_solar
+                  x: 280
+                  y: 42
+                  text: "-- kW"
+                  text_color: 0xFFC107
+                  text_font: montserrat_24
+              - label:
+                  id: cap_solar
+                  x: 280
+                  y: 70
+                  text: "SOLAR"
+                  text_color: 0x808080
+                  text_font: montserrat_14
 
-          # Home (right)
-          - obj:
-              x: 382
-              y: 120
-              width: 56
-              height: 56
-              radius: 28
-              bg_color: 0x111111
-              border_width: 2
-              border_color: 0xE0E0E0
-              pad_all: 0
-              scrollable: false
-              widgets:
-                - label:
-                    align: CENTER
-                    text: "\U000F02DC"
-                    text_font: mdi_icons
-                    text_color: 0xE0E0E0
-          - label:
-              id: lbl_home
-              x: 350
-              y: 182
-              width: 120
-              text_align: CENTER
-              text: "-- kW"
-              text_color: 0xE0E0E0
-              text_font: montserrat_20
-          - label:
-              x: 350
-              y: 206
-              width: 120
-              text_align: CENTER
-              text: "HOME"
-              text_color: 0x808080
-              text_font: montserrat_14
+              # Grid (left)
+              - obj:
+                  id: node_g
+                  x: 42
+                  y: 120
+                  width: 56
+                  height: 56
+                  radius: 28
+                  bg_color: 0x111111
+                  bg_opa: COVER
+                  border_width: 2
+                  border_color: 0x42A5F5
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  widgets:
+                    - label:
+                        id: icon_g
+                        align: CENTER
+                        text: "\U000F0D3E"
+                        text_font: mdi_icons
+                        text_color: 0x42A5F5
+              - label:
+                  id: lbl_grid
+                  x: 10
+                  y: 182
+                  width: 120
+                  text_align: CENTER
+                  text: "-- kW"
+                  text_color: 0x42A5F5
+                  text_font: montserrat_20
+              - label:
+                  id: lbl_grid_cap
+                  x: 10
+                  y: 206
+                  width: 120
+                  text_align: CENTER
+                  text: "GRID"
+                  text_color: 0x808080
+                  text_font: montserrat_14
 
-          # Battery (bottom)
-          - obj:
-              x: 212
-              y: 200
-              width: 56
-              height: 56
-              radius: 28
-              bg_color: 0x111111
-              border_width: 2
-              border_color: 0x66BB6A
-              pad_all: 0
-              scrollable: false
-              widgets:
-                - label:
-                    align: CENTER
-                    text: "\U000F0079"
-                    text_font: mdi_icons
-                    text_color: 0x66BB6A
-          - label:
-              id: lbl_bat_soc
-              x: 280
-              y: 204
-              text: "--%"
-              text_color: 0x66BB6A
-              text_font: montserrat_24
-          - label:
-              id: lbl_bat_pwr
-              x: 280
-              y: 234
-              text: "-- kW"
-              text_color: 0x808080
-              text_font: montserrat_14
+              # Home (right)
+              - obj:
+                  id: node_h
+                  x: 382
+                  y: 120
+                  width: 56
+                  height: 56
+                  radius: 28
+                  bg_color: 0x111111
+                  bg_opa: COVER
+                  border_width: 2
+                  border_color: 0xE0E0E0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  widgets:
+                    - label:
+                        id: icon_h
+                        align: CENTER
+                        text: "\U000F02DC"
+                        text_font: mdi_icons
+                        text_color: 0xE0E0E0
+              - label:
+                  id: lbl_home
+                  x: 350
+                  y: 182
+                  width: 120
+                  text_align: CENTER
+                  text: "-- kW"
+                  text_color: 0xE0E0E0
+                  text_font: montserrat_20
+              - label:
+                  id: cap_home
+                  x: 350
+                  y: 206
+                  width: 120
+                  text_align: CENTER
+                  text: "HOME"
+                  text_color: 0x808080
+                  text_font: montserrat_14
 
-          # ---------- Flow dots (drawn last so they sit on top) ----------
-          - obj: { id: dot_s0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_s1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_s2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_g0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_g1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_g2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_b0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_b1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_b2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_h0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_h1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
-          - obj: { id: dot_h2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, border_width: 0, pad_all: 0, hidden: true }
+              # Battery (bottom)
+              - obj:
+                  id: node_b
+                  x: 212
+                  y: 200
+                  width: 56
+                  height: 56
+                  radius: 28
+                  bg_color: 0x111111
+                  bg_opa: COVER
+                  border_width: 2
+                  border_color: 0x66BB6A
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  widgets:
+                    - label:
+                        id: icon_b
+                        align: CENTER
+                        text: "\U000F0079"
+                        text_font: mdi_icons
+                        text_color: 0x66BB6A
+              - label:
+                  id: lbl_bat_soc
+                  x: 280
+                  y: 200
+                  text: "--%"
+                  text_color: 0x66BB6A
+                  text_font: montserrat_24
+              - label:
+                  id: lbl_bat_pwr
+                  x: 280
+                  y: 230
+                  text: "-- kW"
+                  text_color: 0x808080
+                  text_font: montserrat_14
+              - label:
+                  id: lbl_bat_eta
+                  x: 280
+                  y: 250
+                  text: ""
+                  text_color: 0x808080
+                  text_font: montserrat_14
 
-          # ---------- Off-grid banner (covers the top bar during an outage) ----------
-          - obj:
-              id: offgrid_banner
-              x: 0
-              y: 0
-              width: 480
-              height: 26
-              bg_color: 0xC62828
-              border_width: 0
-              radius: 0
-              pad_all: 0
-              scrollable: false
-              hidden: true
-              widgets:
-                - label:
-                    align: CENTER
-                    text: "OFF GRID"
-                    text_color: 0xFFFFFF
-                    text_font: montserrat_14
+              # ---------- Flow dots (drawn last so they sit on top) ----------
+              - obj: { id: dot_s0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_s1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_s2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xFFC107, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_g0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_g1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_g2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x42A5F5, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_b0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_b1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_b2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0x66BB6A, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_h0, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_h1, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+              - obj: { id: dot_h2, x: 0, y: 0, width: 10, height: 10, radius: 5, bg_color: 0xE0E0E0, bg_opa: COVER, border_width: 0, pad_all: 0, clickable: false, hidden: true }
+
+    # =====================================================================================
+    # POWER TODAY - hour by hour sources (up) and uses (down)
+    # =====================================================================================
+    - id: page_power
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - POWER TODAY"
+        - script.execute: refresh_charts
+      widgets:
+        - obj:
+            id: pw_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: pw_l0, x: 10,  y: 32, width: 150, text: "SOLAR --",   text_color: 0xFFC107, text_font: montserrat_14 }
+              - label: { id: pw_l1, x: 165, y: 32, width: 150, text: "BATTERY --", text_color: 0x66BB6A, text_font: montserrat_14 }
+              - label: { id: pw_l2, x: 320, y: 32, width: 150, text: "GRID --",    text_color: 0x42A5F5, text_font: montserrat_14 }
+              - label: { id: pw_l3, x: 10,  y: 50, width: 150, text: "HOME --",    text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: pw_l4, x: 165, y: 50, width: 150, text: "CHARGE --",  text_color: 0xA5D6A7, text_font: montserrat_14 }
+              - label: { id: pw_l5, x: 320, y: 50, width: 150, text: "EXPORT --",  text_color: 0x90CAF9, text_font: montserrat_14 }
+              - label: { id: pw_in,  x: 2, y: 74,  text: "IN",  text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: pw_out, x: 0, y: 224, text: "OUT", text_color: 0x808080, text_font: montserrat_14 }
+              - obj:
+                  id: pw_chart
+                  x: 30
+                  y: 72
+                  width: 440
+                  height: 170
+                  bg_opa: TRANSP
+                  border_width: 0
+                  radius: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - label: { id: pw_h0,  x: 15,  y: 246, width: 30, text_align: CENTER, text: "00", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: pw_h6,  x: 125, y: 246, width: 30, text_align: CENTER, text: "06", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: pw_h12, x: 235, y: 246, width: 30, text_align: CENTER, text: "12", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: pw_h18, x: 345, y: 246, width: 30, text_align: CENTER, text: "18", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: pw_h24, x: 448, y: 246, width: 30, text_align: CENTER, text: "24", text_color: 0x808080, text_font: montserrat_14 }
+
+    # =====================================================================================
+    # SOLAR TODAY - today against yesterday
+    # =====================================================================================
+    - id: page_solar
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - SOLAR TODAY"
+        - script.execute: refresh_charts
+      widgets:
+        - obj:
+            id: so_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: so_total, x: 10,  y: 32, text: "-- kWh", text_color: 0xFFC107, text_font: montserrat_24 }
+              - label: { id: so_cap,   x: 10,  y: 60, text: "SOLAR TODAY", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_pct,   x: 250, y: 32, width: 220, text_align: RIGHT, text: "", text_color: 0xE0E0E0, text_font: montserrat_24 }
+              - label: { id: so_vs,    x: 150, y: 60, width: 320, text_align: RIGHT, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - obj:
+                  id: so_chart
+                  x: 30
+                  y: 84
+                  width: 440
+                  height: 158
+                  bg_opa: TRANSP
+                  border_width: 0
+                  radius: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - label: { id: so_leg, x: 34, y: 86, text: "GREY = YESTERDAY", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_h0,  x: 15,  y: 246, width: 30, text_align: CENTER, text: "00", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_h6,  x: 125, y: 246, width: 30, text_align: CENTER, text: "06", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_h12, x: 235, y: 246, width: 30, text_align: CENTER, text: "12", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_h18, x: 345, y: 246, width: 30, text_align: CENTER, text: "18", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: so_h24, x: 448, y: 246, width: 30, text_align: CENTER, text: "24", text_color: 0x808080, text_font: montserrat_14 }
+
+    # =====================================================================================
+    # BATTERY TODAY - charge level by hour, low and full points
+    # =====================================================================================
+    - id: page_battery
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - BATTERY TODAY"
+        - script.execute: refresh_charts
+      widgets:
+        - obj:
+            id: ba_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: ba_soc,  x: 10,  y: 32, text: "--%", text_color: 0x66BB6A, text_font: montserrat_24 }
+              - label: { id: ba_cap,  x: 10,  y: 60, text: "BATTERY NOW", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_low,  x: 200, y: 30, width: 270, text_align: RIGHT, text: "LOW --", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: ba_high, x: 200, y: 48, width: 270, text_align: RIGHT, text: "HIGH --", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: ba_flow, x: 200, y: 66, width: 270, text_align: RIGHT, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_100,  x: 0,   y: 86, text: "100", text_color: 0x808080, text_font: montserrat_14 }
+              - obj:
+                  id: ba_chart
+                  x: 30
+                  y: 90
+                  width: 440
+                  height: 152
+                  bg_opa: TRANSP
+                  border_width: 0
+                  radius: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - label: { id: ba_h0,  x: 15,  y: 246, width: 30, text_align: CENTER, text: "00", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_h6,  x: 125, y: 246, width: 30, text_align: CENTER, text: "06", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_h12, x: 235, y: 246, width: 30, text_align: CENTER, text: "12", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_h18, x: 345, y: 246, width: 30, text_align: CENTER, text: "18", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: ba_h24, x: 448, y: 246, width: 30, text_align: CENTER, text: "24", text_color: 0x808080, text_font: montserrat_14 }
+
+    # =====================================================================================
+    # LAST 7 DAYS - solar against use, best day, self-supply share
+    # =====================================================================================
+    - id: page_week
+      on_load:
+        - lvgl.label.update:
+            id: lbl_title
+            text: "sigDisplay - LAST 7 DAYS"
+        - script.execute: refresh_charts
+      widgets:
+        - obj:
+            id: wk_bg
+            x: 0
+            y: 0
+            width: 480
+            height: 272
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label: { id: wk_self,  x: 10,  y: 32, text: "--%", text_color: 0x66BB6A, text_font: montserrat_24 }
+              - label: { id: wk_cap,   x: 10,  y: 60, text: "SELF-SUPPLY", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_best,  x: 200, y: 34, width: 270, text_align: RIGHT, text: "BEST DAY --", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - label: { id: wk_leg_s, x: 300, y: 56, width: 80, text_align: RIGHT, text: "SOLAR", text_color: 0xFFC107, text_font: montserrat_14 }
+              - label: { id: wk_leg_u, x: 390, y: 56, width: 80, text_align: RIGHT, text: "USE", text_color: 0xE0E0E0, text_font: montserrat_14 }
+              - obj:
+                  id: wk_chart
+                  x: 30
+                  y: 84
+                  width: 440
+                  height: 156
+                  bg_opa: TRANSP
+                  border_width: 0
+                  radius: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+              - label: { id: wk_d0, x: 31,  y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d1, x: 94,  y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d2, x: 157, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d3, x: 220, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d4, x: 282, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d5, x: 345, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
+              - label: { id: wk_d6, x: 408, y: 246, width: 60, text_align: CENTER, text: "", text_color: 0x808080, text_font: montserrat_14 }
