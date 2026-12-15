@@ -165,11 +165,15 @@ Battery power is calculated as solar + grid - home, rather than read from the ra
 
 Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
+## Beta testing
+
+New features are tested in the [`beta` branch](https://github.com/pugsley21/sigDisplay/tree/beta) and published as pre-releases before they reach a normal release. The current beta adds **EV charger support** (Sigenergy AC and DC chargers), **battery and inverter temperatures** and **night dimming**. If you would like to help test it, especially with a Sigenergy EV charger, see the [beta README](https://github.com/pugsley21/sigDisplay/tree/beta#ev-chargers-beta). Everyone else should stay on the latest normal release.
+
 ## Roadmap
 
-- EV charger support (Sigenergy AC/DC, Smart Port, Tesla Wall Connector) and a Car today screen
+- EV charger support (Sigenergy AC/DC, Smart Port, Tesla Wall Connector) and a Car today screen (Sigenergy chargers in beta)
 - Plain-language alert cards for system faults
-- Night dimming
+- Night dimming (in beta)
 
 ## Credits
 
