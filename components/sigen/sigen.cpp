@@ -36,6 +36,7 @@ static const RegRange RANGES[] = {
     {30200, 8},   // 30200-30207: lifetime battery charge / discharge
     {30216, 8},   // 30216-30223: lifetime grid import / export
     {30282, 4},   // 30282-30285: general load, total load
+    {30286, 1},   // 30286: battery average cell temperature (newer firmware)
 };
 
 void SigenHub::ip_to_str_(uint32_t ip, char *buf, size_t len) {
@@ -228,6 +229,7 @@ void SigenHub::run_task_() {
 
     if (blocks_read > 0) {
       this->poll_chargers_();
+      this->poll_inverter_();
       xSemaphoreTake(this->lock_, portMAX_DELAY);
       this->shared_regs_ = this->work_regs_;
       this->shared_have_ = this->work_have_;
@@ -683,45 +685,93 @@ SigenHub::ReadResult SigenHub::probe_unit_(uint8_t unit, uint16_t address) {
 void SigenHub::discover_chargers_() {
   uint8_t ac = this->ac_unit_cfg_;
   uint8_t dc = this->dc_unit_cfg_;
+  uint8_t inv = 0;
+  const bool find_chargers = this->ev_discovery_ && ac == 0 && dc == 0;
 
-  if (this->ev_discovery_ && ac == 0 && dc == 0) {
-    ESP_LOGI(TAG, "Looking for EV chargers");
-    for (uint8_t id = 1; id <= MAX_DEVICE_ID && this->sock_ >= 0; id++) {
-      if (this->probe_unit_(id, DC_BASE + 1) == ReadResult::OK) {  // DC charger charging current
-        ESP_LOGI(TAG, "  Device %u: inverter with DC charger", (unsigned) id);
-        if (dc == 0)
-          dc = id;
-        continue;
-      }
-      if (this->sock_ < 0)
-        break;
-      if (this->probe_unit_(id, 30578) == ReadResult::OK) {  // inverter running state
-        ESP_LOGI(TAG, "  Device %u: inverter", (unsigned) id);
-        continue;
-      }
-      if (this->sock_ < 0)
-        break;
-      if (this->probe_unit_(id, AC_BASE) == ReadResult::OK) {  // AC charger system state
-        ESP_LOGI(TAG, "  Device %u: AC charger", (unsigned) id);
-        if (ac == 0)
-          ac = id;
-        continue;
-      }
-      break;
+  ESP_LOGI(TAG, "Looking for inverters%s", find_chargers ? " and EV chargers" : "");
+  for (uint8_t id = 1; id <= MAX_DEVICE_ID && this->sock_ >= 0; id++) {
+    if (this->probe_unit_(id, DC_BASE + 1) == ReadResult::OK) {  // DC charger charging current
+      ESP_LOGI(TAG, "  Device %u: inverter with DC charger", (unsigned) id);
+      if (inv == 0)
+        inv = id;
+      if (find_chargers && dc == 0)
+        dc = id;
+      continue;
     }
+    if (this->sock_ < 0)
+      break;
+    if (this->probe_unit_(id, 30578) == ReadResult::OK) {  // inverter running state
+      ESP_LOGI(TAG, "  Device %u: inverter", (unsigned) id);
+      if (inv == 0)
+        inv = id;
+      continue;
+    }
+    if (this->sock_ < 0)
+      break;
+    if (this->probe_unit_(id, AC_BASE) == ReadResult::OK) {  // AC charger system state
+      ESP_LOGI(TAG, "  Device %u: AC charger", (unsigned) id);
+      if (find_chargers && ac == 0)
+        ac = id;
+      continue;
+    }
+    break;
   }
 
-  if (ac == 0 && dc == 0) {
+  if (!this->ev_discovery_ && this->ac_unit_cfg_ == 0 && this->dc_unit_cfg_ == 0) {
+    ESP_LOGI(TAG, "EV charger search is off");
+  } else if (ac == 0 && dc == 0) {
     ESP_LOGI(TAG, "No EV charger found");
   } else {
     ESP_LOGI(TAG, "EV charger: AC device %u, DC device %u (0 = none)", (unsigned) ac, (unsigned) dc);
   }
+  if (inv == 0)
+    ESP_LOGI(TAG, "No inverter answered - inverter temperature not available");
   this->ev_work_.ac_unit = ac;
   this->ev_work_.dc_unit = dc;
+  this->ev_work_.inv_unit = inv;
   this->ev_work_.ac_ok = false;
   this->ev_work_.dc_ok = false;
+  this->ev_work_.inv_temp_ok = false;
+  this->ev_work_.inv_cell_ok = false;
   this->ev_failures_ = 0;
   this->ev_retry_at_ = 0;
+  this->inv_next_ms_ = 0;
+}
+
+// Inverter temperatures change slowly: read every 10 s
+void SigenHub::poll_inverter_() {
+  EvRegs &w = this->ev_work_;
+  if (w.inv_unit == 0 || this->sock_ < 0)
+    return;
+  const uint32_t now = millis();
+  if (this->inv_next_ms_ != 0 && (int32_t) (now - this->inv_next_ms_) < 0)
+    return;
+  this->inv_next_ms_ = now + 10000;
+  if (this->inv_next_ms_ == 0)
+    this->inv_next_ms_ = 1;
+
+  uint8_t exc = 0;
+  uint16_t v = 0;
+  ReadResult r = this->read_unit_(w.inv_unit, 31003, 1, &v, exc);  // PCS internal temperature
+  if (r == ReadResult::IO_ERROR) {
+    w.inv_temp_ok = false;
+    this->reconnect_();
+    this->inv_next_ms_ = now + 60000;
+    return;
+  }
+  w.inv_temp_ok = r == ReadResult::OK;
+  if (w.inv_temp_ok)
+    w.inv_temp = static_cast<int16_t>(v);
+
+  r = this->read_unit_(w.inv_unit, 30603, 1, &v, exc);  // battery average cell temperature
+  if (r == ReadResult::IO_ERROR) {
+    w.inv_cell_ok = false;
+    this->reconnect_();
+    return;
+  }
+  w.inv_cell_ok = r == ReadResult::OK;
+  if (w.inv_cell_ok)
+    w.inv_cell = static_cast<int16_t>(v);
 }
 
 // Charger problems never take the plant data down: a charger that stops answering is
@@ -741,16 +791,18 @@ bool SigenHub::poll_chargers_() {
     w.ac_ok = r == ReadResult::OK;
     if (r == ReadResult::IO_ERROR)
       io_ok = false;
-    else if (r == ReadResult::EXCEPTION)
+    else if (r == ReadResult::EXCEPTION) {
       ESP_LOGD(TAG, "AC charger answered with exception 0x%02X", (unsigned) exc);
+    }
   }
   if (io_ok && w.dc_unit != 0 && this->sock_ >= 0) {
     ReadResult r = this->read_unit_(w.dc_unit, DC_BASE, DC_SPAN, w.dc.data(), exc);
     w.dc_ok = r == ReadResult::OK;
     if (r == ReadResult::IO_ERROR)
       io_ok = false;
-    else if (r == ReadResult::EXCEPTION)
+    else if (r == ReadResult::EXCEPTION) {
       ESP_LOGD(TAG, "DC charger answered with exception 0x%02X", (unsigned) exc);
+    }
   }
 
   if (!io_ok) {
@@ -925,6 +977,19 @@ void SigenHub::publish_all_() {
 
   if (this->total_pv_power_sensor_ != nullptr && (has_pv || has_tp))
     this->total_pv_power_sensor_->publish_state(static_cast<float>(total_pv));
+
+  // Temperatures (degC x10). 0x7FFF / 0x8000 and silly values mean "not available".
+  auto temp_ok = [](double t) { return t > -400.0 && t < 1200.0; };
+  if (this->battery_temp_sensor_ != nullptr) {
+    double bt = 0;
+    if (this->get_value_(30286, REG_S16, bt) && temp_ok(bt) && bt != 0.0) {
+      this->battery_temp_sensor_->publish_state(static_cast<float>(bt * 0.1));
+    } else if (this->ev_pub_.inv_cell_ok && temp_ok(this->ev_pub_.inv_cell)) {
+      this->battery_temp_sensor_->publish_state(this->ev_pub_.inv_cell * 0.1f);
+    }
+  }
+  if (this->inverter_temp_sensor_ != nullptr && this->ev_pub_.inv_temp_ok && temp_ok(this->ev_pub_.inv_temp))
+    this->inverter_temp_sensor_->publish_state(this->ev_pub_.inv_temp * 0.1f);
 
   // Home = total load minus the AC charger, so the car is not counted twice
   // (same approach as the Sigenergy Modbus integration).

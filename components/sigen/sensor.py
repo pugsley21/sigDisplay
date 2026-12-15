@@ -5,10 +5,12 @@ from esphome.const import (
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_POWER,
+    DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
     UNIT_KILOWATT_HOURS,
+    UNIT_CELSIUS,
     UNIT_PERCENT,
     UNIT_WATT,
 )
@@ -56,6 +58,15 @@ def _soc():
         unit_of_measurement=UNIT_PERCENT,
         accuracy_decimals=1,
         device_class=DEVICE_CLASS_BATTERY,
+        state_class=STATE_CLASS_MEASUREMENT,
+    )
+
+
+def _temp():
+    return sensor.sensor_schema(
+        unit_of_measurement=UNIT_CELSIUS,
+        accuracy_decimals=1,
+        device_class=DEVICE_CLASS_TEMPERATURE,
         state_class=STATE_CLASS_MEASUREMENT,
     )
 
@@ -119,6 +130,10 @@ DERIVED = {
     "ev_vehicle_soc": ("set_ev_vehicle_soc_sensor", _soc()),
     "ev_session_energy": ("set_ev_session_energy_sensor", _kwh_measure()),
     "ev_total_energy": ("set_ev_total_energy_sensor", _energy()),
+    # Battery average cell temperature (plant register, or the inverter's on older firmware)
+    "battery_temperature": ("set_battery_temperature_sensor", _temp()),
+    # Inverter (PCS) internal temperature, from the first inverter found
+    "inverter_temperature": ("set_inverter_temperature_sensor", _temp()),
 }
 
 _schema = {cv.GenerateID(CONF_SIGEN_ID): cv.use_id(SigenHub)}

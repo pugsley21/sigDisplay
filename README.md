@@ -1,5 +1,7 @@
 # sigDisplay
 
+> **You are looking at the `beta` branch (v1.1.0-beta).** It adds EV charger support, battery and inverter temperatures and night dimming, and has not been tested on every system yet. For the stable version, use the [latest release](https://github.com/pugsley21/sigDisplay/releases/latest) or the [`main` branch](https://github.com/pugsley21/sigDisplay/tree/main).
+
 A live solar, battery, grid and home energy display for **Sigenergy** systems, built with [ESPHome](https://esphome.io) on a cheap 4.3" ESP32-S3 touchscreen.
 
 It talks to the Sigenergy system directly over **Modbus TCP** on your local network. No cloud, no app, no account, and it keeps working when the internet is down. Home Assistant is optional: the display runs standalone, and if you do have HA, every reading and setting also shows up there.
@@ -13,6 +15,8 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 - **Live power flow diagram** - solar, grid, home and battery around a central junction, with animated dots showing which way energy is moving (faster dots = more power)
 - **Import / export and charge / discharge** shown at a glance
 - **Battery time remaining** while discharging, and **time to full** while charging
+- **Battery and inverter temperatures** on the live screen, turning orange if they run hot
+- **Night dimming** - the screen dims (or turns off) overnight, and a tap brings it back for 30 seconds
 - **Four history screens** - Power today, Solar today, Battery today and Last 7 days
 - **Dark and light themes**, remembered across restarts
 - **EV charger support (beta)** - Sigenergy AC (EVAC) and DC chargers are found automatically and appear on the live screen and in the history, with nothing to configure. See [EV chargers (beta)](#ev-chargers-beta)
@@ -25,7 +29,7 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 
 | Screen | What it shows |
 |---|---|
-| **LIVE** | Power flow diagram, battery charge level and time left / time to full. With an EV charger, a car node appears top left |
+| **LIVE** | Power flow diagram, battery charge level and time left / time to full, battery (BAT) and inverter (INV) temperatures top right. With an EV charger, a car node appears top left |
 | **POWER TODAY** | Hour by hour: where energy came from (solar, battery, grid - above the line) and where it went (home, battery charging, export and EV - below the line), with totals for the day |
 | **SOLAR TODAY** | Solar by hour, with yesterday shown as grey bars behind it, and today's total compared with yesterday at the same time of day |
 | **BATTERY TODAY** | Charge level by hour, the day's low point and when the battery reached full (or its peak), and energy in and out |
@@ -41,6 +45,16 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 - **Long press** (hold for about a second) to switch between dark and light mode. The theme changes **when you let go**, not while you are still holding.
 
 The top bar shows the current screen, the time, and **NO LINK** if the display has lost contact with the Sigenergy system.
+
+### Night dimming
+
+Between **Night starts** and **Night ends** (22:00 to 06:00 unless you change them in Home Assistant), the backlight fades down to the **Night brightness** level. Set it to 0% to turn the screen off overnight.
+
+While the screen is dimmed, the first tap only wakes it: it goes back to full brightness for 30 seconds without changing screens. Taps while it is awake work as normal and keep it awake. If you change the backlight yourself from Home Assistant, your setting stays until the next change between day and night.
+
+### Temperatures
+
+The top right of the live screen shows the battery temperature (average cell temperature) and the inverter's internal temperature. They turn orange from 45°C for the battery and 75°C for the inverter. These are only a heads-up: the Sigenergy system protects itself and raises its own alarms well before anything is unsafe. A line that never appears means your system does not report that temperature over Modbus.
 
 ### History
 
@@ -62,6 +76,9 @@ History is saved to the display's flash every 15 minutes and at midnight, so a p
 | Reset display history | Clears all stored history |
 | Search for Sigenergy again | Forces a new network search (for example after replacing the inverter) |
 | Sigenergy address | The address the display is currently using |
+| Night dimming | Turns night dimming on or off |
+| Night starts / Night ends | When the night brightness applies (default 22:00 to 06:00) |
+| Day brightness / Night brightness | Backlight levels. Night brightness 0% turns the screen off overnight |
 | EV demo | Shows made-up EV charging on the screen, to see the EV layout without a charger. Display only: Home Assistant sensors and history stay real. Turns itself off after a restart |
 
 ## Hardware
@@ -214,7 +231,6 @@ Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
 - EV chargers from other brands (Smart Port, Tesla Wall Connector) and a Car today screen
 - Plain-language alert cards for system faults
-- Night dimming
 
 ## Credits
 

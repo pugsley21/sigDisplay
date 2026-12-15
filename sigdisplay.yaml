@@ -62,6 +62,19 @@ globals:
   - id: last_page_change_ms
     type: uint32_t
     initial_value: '0'
+  # Night dimming
+  - id: wake_until_ms       # a tap at night brings full brightness back until this time
+    type: uint32_t
+    initial_value: '0'
+  - id: dimmed
+    type: bool
+    initial_value: 'false'
+  - id: touch_woke          # this touch only woke the screen: do not change screens
+    type: bool
+    initial_value: 'false'
+  - id: last_bl_target
+    type: float
+    initial_value: '-1'
 
 time:
   - platform: sntp
@@ -71,6 +84,7 @@ time:
       - lvgl.label.update:
           id: lbl_clock
           text: !lambda 'return id(sntp_time).now().strftime("%H:%M");'
+      - script.execute: apply_brightness
     on_time:
       - seconds: 0
         then:
@@ -236,6 +250,7 @@ script:
           sigui::week_solar_bars.set_colors(solar_col, p.line);
           sigui::week_use_bars.set_colors(home_col, p.line);
           #undef O
+      - script.execute: update_temps
 
   # Redraws the four history screens from the stored history
   - id: refresh_charts
@@ -295,6 +310,54 @@ script:
           lv_label_set_text(O(id(cap_ev)), sigui::ev_caption(ev.state));
           #undef O
 
+  # Temperatures on the live screen (top right). Orange when running hot.
+  - id: update_temps
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          const sigui::Palette p = sigui::palette(id(dark_mode));
+          sigui::temp_label((lv_obj_t *) id(lbl_temp_b), "BAT", id(battery_temperature).state, 45.0f, p);
+          sigui::temp_label((lv_obj_t *) id(lbl_temp_i), "INV", id(inverter_temperature).state, 75.0f, p);
+
+  # Night dimming: picks day or night brightness from the time and the Home Assistant settings.
+  # Only changes the backlight when the wanted level changes, so manual changes in HA stick until then.
+  - id: apply_brightness
+    mode: restart
+    then:
+      - lambda: |-
+          const auto now = id(sntp_time).now();
+          bool night = false;
+          if (id(night_dimming).state && now.is_valid()) {
+            const int t = now.hour * 60 + now.minute;
+            const int s = id(night_start).hour * 60 + id(night_start).minute;
+            const int e = id(night_end).hour * 60 + id(night_end).minute;
+            if (s < e)
+              night = t >= s && t < e;
+            else if (s > e)
+              night = t >= s || t < e;  // over midnight
+          }
+          float day = id(day_brightness).state;
+          float nite = id(night_brightness).state;
+          if (std::isnan(day)) day = 100.0f;
+          if (std::isnan(nite)) nite = 15.0f;
+          const bool awake = (int32_t) (id(wake_until_ms) - millis()) > 0;
+          id(dimmed) = night && !awake && nite < day;
+          const float target = id(dimmed) ? nite : day;
+          if (fabsf(target - id(last_bl_target)) < 0.5f)
+            return;
+          id(last_bl_target) = target;
+          if (target <= 0.0f) {
+            auto call = id(backlight).turn_off();
+            call.set_transition_length(2000);
+            call.perform();
+          } else {
+            auto call = id(backlight).turn_on();
+            call.set_brightness(target / 100.0f);
+            call.set_transition_length(id(dimmed) ? 2000 : 300);
+            call.perform();
+          }
+
   # Long press: switch between dark and light
   - id: toggle_theme
     then:
@@ -333,6 +396,17 @@ switch:
           id: dark_mode
           value: 'false'
       - script.execute: apply_theme
+  - platform: template
+    name: "Night dimming"
+    id: night_dimming
+    icon: mdi:weather-night
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: apply_brightness
+    on_turn_off:
+      - script.execute: apply_brightness
   # Shows made-up EV charger values on the screen, to check the layout without a charger.
   # Only the display changes: Home Assistant sensors and the history stay real. Off after a restart.
   - platform: template
@@ -381,6 +455,58 @@ select:
     initial_option: "20s"
     optimistic: true
     restore_value: true
+
+number:
+  - platform: template
+    name: "Day brightness"
+    id: day_brightness
+    icon: mdi:brightness-7
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 10
+    max_value: 100
+    step: 5
+    initial_value: 100
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_brightness
+  - platform: template
+    name: "Night brightness"
+    id: night_brightness
+    icon: mdi:brightness-4
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 0      # 0 = screen off at night (a tap still wakes it)
+    max_value: 100
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_brightness
+
+datetime:
+  - platform: template
+    name: "Night starts"
+    id: night_start
+    type: time
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: "22:00:00"
+    on_value:
+      - script.execute: apply_brightness
+  - platform: template
+    name: "Night ends"
+    id: night_end
+    type: time
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: "06:00:00"
+    on_value:
+      - script.execute: apply_brightness
 
 button:
   - platform: template
@@ -499,6 +625,11 @@ interval:
   - interval: 1s
     then:
       - script.execute: update_ev
+
+  # Night dimming check
+  - interval: 10s
+    then:
+      - script.execute: apply_brightness
 
   # Screen cycling when the screen mode is "Cycle"
   - interval: 1s
@@ -626,6 +757,16 @@ sensor:
     general_load_power:
       name: "General load power"
       id: general_load_power
+    battery_temperature:
+      name: "Battery temperature"
+      id: battery_temperature
+      on_value:
+        - script.execute: update_temps
+    inverter_temperature:
+      name: "Inverter temperature"
+      id: inverter_temperature
+      on_value:
+        - script.execute: update_temps
     # EV charger - only reported when a Sigenergy charger is found
     ev_power:
       name: "EV charging power"
@@ -861,16 +1002,30 @@ touchscreen:
       mirror_x: true
       mirror_y: true
     on_touch:
-      - lambda: 'id(touch_start_ms) = millis();'
-    # Tap = next screen, long press (0.8 s) = dark / light
+      - lambda: |-
+          id(touch_start_ms) = millis();
+          // At night a touch first wakes the screen for 30 s; touches while awake keep it awake
+          const bool awake = (int32_t) (id(wake_until_ms) - millis()) > 0;
+          if (id(dimmed))
+            id(touch_woke) = true;
+          if (id(dimmed) || awake)
+            id(wake_until_ms) = millis() + 30000;
+      - script.execute: apply_brightness
+    # Tap = next screen, long press (0.8 s) = dark / light. A touch that only woke the screen does neither.
     on_release:
       - if:
           condition:
-            lambda: 'return millis() - id(touch_start_ms) >= 800;'
+            lambda: 'return id(touch_woke);'
           then:
-            - script.execute: toggle_theme
+            - lambda: 'id(touch_woke) = false;'
           else:
-            - script.execute: next_screen
+            - if:
+                condition:
+                  lambda: 'return millis() - id(touch_start_ms) >= 800;'
+                then:
+                  - script.execute: toggle_theme
+                else:
+                  - script.execute: next_screen
 
 lvgl:
   displays: my_display
@@ -1182,6 +1337,28 @@ lvgl:
                   text: ""
                   text_color: 0x808080
                   text_font: montserrat_14
+
+              # Temperatures (top right) - hidden until the first reading
+              - label:
+                  id: lbl_temp_b
+                  x: 370
+                  y: 32
+                  width: 100
+                  text_align: RIGHT
+                  text: ""
+                  text_color: 0x808080
+                  text_font: montserrat_14
+                  hidden: true
+              - label:
+                  id: lbl_temp_i
+                  x: 370
+                  y: 50
+                  width: 100
+                  text_align: RIGHT
+                  text: ""
+                  text_color: 0x808080
+                  text_font: montserrat_14
+                  hidden: true
 
               # EV (top left) - hidden unless a charger is found
               - obj:
