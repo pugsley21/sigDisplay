@@ -159,4 +159,10 @@ Register addresses come from the Sigenergy Modbus Protocol (V2.9).
 
 ## Credits
 
+Created by [pugsley21](https://github.com/pugsley21).
+
 Inspired by [SigBuddy](https://sigbuddy.com/). This project is not affiliated with or endorsed by Sigenergy or SigBuddy.
+
+## License
+
+Released under the [MIT License](LICENSE). You are free to use, modify and share sigDisplay, including in your own projects, as long as you keep the copyright notice crediting the original author.
