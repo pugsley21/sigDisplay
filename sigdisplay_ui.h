@@ -14,6 +14,7 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/core/preferences.h"
+#include "esphome/components/wifi/wifi_component.h"
 #include "esphome/core/time.h"
 #include <lvgl.h>
 
@@ -90,10 +91,23 @@ inline const char *weekday(int32_t key) {
 // plus daily totals for the last 7 complete days. Persisted to flash every 15 minutes
 // and at midnight.
 // ------------------------------------------------------------------------------------------------
-enum Metric : uint8_t { M_SOLAR = 0, M_HOME, M_IMPORT, M_EXPORT, M_CHARGE, M_DISCHARGE, M_EV, M_COUNT };
+// M_EV_SOLAR/BATT/GRID split the car's charging by where the energy came from
+enum Metric : uint8_t {
+  M_SOLAR = 0,
+  M_HOME,
+  M_IMPORT,
+  M_EXPORT,
+  M_CHARGE,
+  M_DISCHARGE,
+  M_EV,
+  M_EV_SOLAR,
+  M_EV_BATT,
+  M_EV_GRID,
+  M_COUNT
+};
 enum WeekField : uint8_t { W_SOLAR = 0, W_HOME, W_IMPORT, W_EXPORT, W_EV, W_COUNT };
 
-static constexpr uint32_t HIST_VERSION = 3;
+static constexpr uint32_t HIST_VERSION = 4;
 static constexpr uint8_t SOC_NONE = 255;
 
 struct HistoryData {
@@ -110,28 +124,31 @@ struct HistoryData {
   int32_t week_key[7];
 };
 
-// Layout used by v1.0.0 (no EV), kept so existing history carries over on upgrade
-struct HistoryDataV2 {
+// Earlier layouts, kept so existing history carries over on upgrade:
+// v2 = v1.0.0 (6 metrics, 4 week fields), v3 = v1.1.0-beta.1 (7 metrics, 5 week fields)
+template<int NM, int NW> struct HistoryLayout {
   uint32_t version;
   int32_t day_key;
-  float today[6][24];
-  float yesterday[6][24];
+  float today[NM][24];
+  float yesterday[NM][24];
   uint8_t soc_hour[24];
   float soc_min;
   float soc_max;
   int16_t soc_min_minute;
   int16_t soc_max_minute;
-  float week[7][4];
+  float week[7][NW];
   int32_t week_key[7];
 };
+using HistoryDataV2 = HistoryLayout<6, 4>;
+using HistoryDataV3 = HistoryLayout<7, 5>;
 
 class History {
  public:
   void begin() {
     this->pref_ =
-        esphome::global_preferences->make_preference<HistoryData>(esphome::fnv1_hash("sigdisplay_history_v3"));
+        esphome::global_preferences->make_preference<HistoryData>(esphome::fnv1_hash("sigdisplay_history_v4"));
     if (!this->pref_.load(&this->d_) || this->d_.version != HIST_VERSION) {
-      if (this->migrate_v2_()) {
+      if (this->migrate_<7, 5>("sigdisplay_history_v3", 3) || this->migrate_<6, 4>("sigdisplay_history", 2)) {
         ESP_LOGI(UI_TAG, "History carried over from the previous version (day %d)", (int) this->d_.day_key);
         this->save_(true);
       } else {
@@ -205,6 +222,22 @@ class History {
     this->d_.today[M_CHARGE][h] += pos(batt_w) * k;
     this->d_.today[M_DISCHARGE][h] += pos(-batt_w) * k;
     this->d_.today[M_EV][h] += pos(ev_w) * k;
+    // Where the car's energy came from, in the same mix as everything else using power right now:
+    // solar not exported or stored, battery discharge, grid import
+    if (pos(ev_w) > 0) {
+      const float s_use = pos(pos(solar_w) - pos(-grid_w) - pos(batt_w));
+      const float b_use = pos(-batt_w);
+      const float g_use = pos(grid_w);
+      const float total = s_use + b_use + g_use;
+      const float e = pos(ev_w) * k;
+      if (total > 1.0f) {
+        this->d_.today[M_EV_SOLAR][h] += e * s_use / total;
+        this->d_.today[M_EV_BATT][h] += e * b_use / total;
+        this->d_.today[M_EV_GRID][h] += e * g_use / total;
+      } else {
+        this->d_.today[M_EV_GRID][h] += e;
+      }
+    }
 
     if (ms - this->last_save_ms_ > 15UL * 60UL * 1000UL)
       this->save_(false);
@@ -237,18 +270,25 @@ class History {
   }
 
  protected:
-  bool migrate_v2_() {
-    auto old_pref =
-        esphome::global_preferences->make_preference<HistoryDataV2>(esphome::fnv1_hash("sigdisplay_history"));
-    static HistoryDataV2 old;  // static: too big for the stack
-    if (!old_pref.load(&old) || old.version != 2)
+  template<int NM, int NW> bool migrate_(const char *key, uint32_t version) {
+    using Old = HistoryLayout<NM, NW>;
+    auto old_pref = esphome::global_preferences->make_preference<Old>(esphome::fnv1_hash(key));
+    static Old old;  // static: too big for the stack
+    if (!old_pref.load(&old) || old.version != version)
       return false;
     memset(&this->d_, 0, sizeof(this->d_));
     this->d_.version = HIST_VERSION;
     this->d_.day_key = old.day_key;
-    for (int m = 0; m < 6; m++) {
+    for (int m = 0; m < NM && m < M_COUNT; m++) {
       memcpy(this->d_.today[m], old.today[m], sizeof(old.today[m]));
       memcpy(this->d_.yesterday[m], old.yesterday[m], sizeof(old.yesterday[m]));
+    }
+    // Car charging recorded before the split counts as "source unknown": put it under grid
+    if constexpr (NM > M_EV) {
+      for (int h = 0; h < 24; h++) {
+        this->d_.today[M_EV_GRID][h] = old.today[M_EV][h];
+        this->d_.yesterday[M_EV_GRID][h] = old.yesterday[M_EV][h];
+      }
     }
     memcpy(this->d_.soc_hour, old.soc_hour, sizeof(old.soc_hour));
     this->d_.soc_min = old.soc_min;
@@ -256,10 +296,12 @@ class History {
     this->d_.soc_min_minute = old.soc_min_minute;
     this->d_.soc_max_minute = old.soc_max_minute;
     for (int i = 0; i < 7; i++) {
-      for (int f = 0; f < 4; f++)
-        this->d_.week[i][f] = old.week[i][f];
-      // EV was not recorded before: zero on days with data, no data otherwise
-      this->d_.week[i][W_EV] = std::isnan(old.week[i][W_SOLAR]) ? NAN : 0.0f;
+      for (int f = 0; f < W_COUNT; f++) {
+        if (f < NW)
+          this->d_.week[i][f] = old.week[i][f];
+        else  // fields that did not exist: zero on days with data, no data otherwise
+          this->d_.week[i][f] = std::isnan(old.week[i][W_SOLAR]) ? NAN : 0.0f;
+      }
       this->d_.week_key[i] = old.week_key[i];
     }
     return true;
@@ -567,6 +609,40 @@ inline void refresh_power(Bars &bars, const History &hist, lv_obj_t *const *labe
   }
 }
 
+// Car today: hour by hour charging split by source (solar, battery, grid), all above the line.
+// labels: [0] solar, [1] battery, [2] grid, [3] total today, [4] solar share
+inline void refresh_car(Bars &bars, const History &hist, lv_obj_t *const *labels) {
+  const HistoryData &d = hist.data();
+  static float vals[24 * 3];
+  float peak = 0.1f;
+  for (int i = 0; i < 24; i++) {
+    float *v = &vals[i * 3];
+    v[0] = d.today[M_EV_SOLAR][i];
+    v[1] = d.today[M_EV_BATT][i];
+    v[2] = d.today[M_EV_GRID][i];
+    peak = std::max(peak, v[0] + v[1] + v[2]);
+  }
+  bars.set_values(vals, peak, peak);
+
+  const float s = hist.today_total(M_EV_SOLAR), b = hist.today_total(M_EV_BATT), g = hist.today_total(M_EV_GRID);
+  const float t = hist.today_total(M_EV);
+  char buf[40];
+  snprintf(buf, sizeof(buf), "SOLAR %.1f kWh", s);
+  lv_label_set_text(labels[0], buf);
+  snprintf(buf, sizeof(buf), "BATTERY %.1f kWh", b);
+  lv_label_set_text(labels[1], buf);
+  snprintf(buf, sizeof(buf), "GRID %.1f kWh", g);
+  lv_label_set_text(labels[2], buf);
+  snprintf(buf, sizeof(buf), "%.1f kWh", t);
+  lv_label_set_text(labels[3], buf);
+  if (t > 0.05f) {
+    snprintf(buf, sizeof(buf), "%.0f%% SOLAR", 100.0f * s / std::max(s + b + g, 0.001f));
+    lv_label_set_text(labels[4], buf);
+  } else {
+    lv_label_set_text(labels[4], "");
+  }
+}
+
 inline void refresh_solar(Bars &today, Bars &yday, const History &hist, const ESPTime &now, lv_obj_t *l_total,
                           lv_obj_t *l_vs, lv_obj_t *l_pct) {
   const HistoryData &d = hist.data();
@@ -734,6 +810,60 @@ inline void temp_label(lv_obj_t *l, const char *name, float t, float hot, const 
 }
 
 // ------------------------------------------------------------------------------------------------
+// WiFi change: start the setup hotspot (with a fresh random password) and its captive portal
+// while the display stays connected. ESPHome only starts these itself when the WiFi network is
+// lost, and keeps the functions protected, so they are reached through the standard explicit
+// instantiation technique. If a future ESPHome renames them, the build stops with an error here.
+// ------------------------------------------------------------------------------------------------
+namespace wifi_access {
+template<typename Tag, typename Tag::type M> struct Grant {
+  friend typename Tag::type get(Tag) { return M; }
+};
+struct SetupAp {
+  using type = void (esphome::wifi::WiFiComponent::*)();
+  friend type get(SetupAp);
+};
+struct StartPortal {
+  using type = void (esphome::wifi::WiFiComponent::*)();
+  friend type get(StartPortal);
+};
+template struct Grant<SetupAp, &esphome::wifi::WiFiComponent::setup_ap_config_>;
+template struct Grant<StartPortal, &esphome::wifi::WiFiComponent::start_ap_portal_>;
+}  // namespace wifi_access
+
+static constexpr const char *SETUP_SSID = "sigDisplay Setup";
+
+struct WifiSetup {
+  bool active{false};
+  bool saw_disconnect{false};
+  uint32_t started_ms{0};
+  char password[9]{};
+  std::string start_ssid;
+};
+inline WifiSetup wifi_setup;
+
+// Returns the QR text for joining the hotspot
+inline std::string start_wifi_setup(const std::string &current_ssid) {
+  auto *w = esphome::wifi::global_wifi_component;
+  WifiSetup &ws = wifi_setup;
+  if (!ws.active) {
+    snprintf(ws.password, sizeof(ws.password), "%08u", (unsigned) (esphome::random_uint32() % 100000000u));
+    esphome::wifi::WiFiAP ap;
+    ap.set_ssid(SETUP_SSID);
+    ap.set_password(ws.password);
+    w->set_ap(ap);
+    (w->*get(wifi_access::SetupAp{}))();
+    (w->*get(wifi_access::StartPortal{}))();
+    ws.active = true;
+    ws.saw_disconnect = false;
+    ws.started_ms = esphome::millis();
+    ws.start_ssid = current_ssid;
+    ESP_LOGI(UI_TAG, "WiFi setup hotspot '%s' started", SETUP_SSID);
+  }
+  return std::string("WIFI:T:WPA;S:") + SETUP_SSID + ";P:" + ws.password + ";;";
+}
+
+// ------------------------------------------------------------------------------------------------
 // Global UI state
 // ------------------------------------------------------------------------------------------------
 // Set once ui_init has built the screens. Theme and chart updates do nothing before then,
@@ -748,6 +878,7 @@ inline Bars week_solar_bars;
 inline Bars week_use_bars;
 inline RollingAvg house_avg;
 inline RollingAvg batt_avg;
+inline Bars car_bars;
 inline bool ev_demo = false;
 
 }  // namespace sigui
