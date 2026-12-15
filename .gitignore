@@ -1,0 +1,14 @@
+# ESPHome secrets and build output
+secrets.yaml
+.esphome/
+.pioenvs/
+.piolibdeps/
+
+# Python
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
