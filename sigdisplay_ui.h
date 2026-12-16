@@ -32,6 +32,23 @@ struct Palette {
   uint32_t solar, grid, home, batt, export_c, charge, ghost, brand, ev;
 };
 
+// Single-cell LiPo voltage (under the display's light load) to an approximate percentage.
+// Below 2.5 V means no battery on the sense line: returns NAN so the icon hides.
+inline float lipo_percent(float v) {
+  if (std::isnan(v) || v < 2.5f)
+    return NAN;
+  static const float vt[11] = {3.30f, 3.60f, 3.69f, 3.74f, 3.77f, 3.80f, 3.84f, 3.89f, 3.95f, 4.03f, 4.15f};
+  if (v <= vt[0])
+    return 0.0f;
+  if (v >= vt[10])
+    return 100.0f;
+  for (int i = 1; i < 11; i++) {
+    if (v < vt[i])
+      return 10.0f * ((i - 1) + (v - vt[i - 1]) / (vt[i] - vt[i - 1]));
+  }
+  return 100.0f;
+}
+
 inline Palette palette(bool dark) {
   Palette p;
   if (dark) {
