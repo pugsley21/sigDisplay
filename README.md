@@ -123,6 +123,34 @@ Buy it from the GUITION Official Store on AliExpress: https://www.aliexpress.com
 
 The board comes in three versions. Choose the **C** (capacitive touch) option. The R version has resistive touch and needs a different touch config; the N version has no touch.
 
+### Battery level (optional mod)
+
+The board can run from a single-cell LiPo plugged into the P6 BAT socket, charged over USB-C by the on-board IP5306 chip. That chip can't tell the ESP32 anything, so to show the battery level in the top bar (next to the clock) the battery voltage has to be wired to a spare analog pin. Two resistors do it:
+
+```
+battery red lead (BAT+) ---[100k]---+--- IO5 (on the P2 connector)
+                                    |
+                                  [100k]
+                                    |
+                               GND (on P4 or P5)
+```
+
+- Use two 100 kOhm resistors (1% if you have them). An optional 100 nF capacitor from IO5 to GND steadies the reading.
+- Take BAT+ from the battery's own red lead (a small splice), not from the board. That way unplugging the battery drops the reading to 0 V and the icon hides. On the board side, the charger holds about 4.2 V on the BAT pad even with no battery fitted, so the display would show a full battery that isn't there.
+- A JST 1.25 mm 4-pin lead plugged into P2 and a 4-pin lead into P4 or P5 means nothing has to be soldered to the board itself.
+- The divider draws about 20 uA, nothing next to the display's own draw.
+
+Then turn it on at the top of `sigdisplay.yaml` and install again:
+
+```yaml
+substitutions:
+  display_battery: "true"
+```
+
+The icon only shows while a battery is connected, and turns red at 15%. The percentage is approximate (it comes from the voltage) and reads high while charging. Home Assistant also gets **Display battery** and **Display battery voltage** sensors (disabled by default, under Diagnostic).
+
+Check the battery plug's polarity with a multimeter before plugging it in: the + pin must land on BAT+ on the board. Many LiPos come with the plug wired the other way round.
+
 ## Requirements
 
 - A Sigenergy system (SigenStor, Sigen Hybrid or similar) with the **Modbus TCP server enabled**. In the mySigen app: System > System Settings > Modbus TCP Server Settings. If the option is missing, your installer may need to turn it on.

@@ -1,3 +1,8 @@
+substitutions:
+  # Battery level in the top bar. Needs the two-resistor mod on GPIO5 (see README:
+  # "Battery level"). Leave "false" without it, or the reading from the unconnected pin is noise.
+  display_battery: "false"
+
 esphome:
   name: sigdisplay
   friendly_name: sigDisplay
@@ -177,6 +182,7 @@ script:
           sigui::fg(O(id(lbl_title)), p.brand);
           sigui::fg(O(id(lbl_status)), p.status);
           sigui::fg(O(id(lbl_clock)), p.clock);
+          id(update_batt_icon).execute();
 
           // Live screen: lines and junction
           // line widgets are wrapped by ESPHome (LvLineType) - the LVGL object is ->obj
@@ -382,6 +388,32 @@ script:
 
   # Night dimming: picks day or night brightness from the time and the Home Assistant settings.
   # Only changes the backlight when the wanted level changes, so manual changes in HA stick until then.
+  # Top bar battery level for the display's own LiPo: hidden when the feature is off or no
+  # battery is on the sense line
+  - id: update_batt_icon
+    mode: restart
+    then:
+      - lambda: |-
+          if (!sigui::ui_ready)
+            return;
+          lv_obj_t *l = (lv_obj_t *) id(lbl_batt);
+          const float pct = ${display_battery} ? sigui::lipo_percent(id(disp_batt_v).state) : NAN;
+          if (std::isnan(pct)) {
+            lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+            return;
+          }
+          const char *sym = pct > 85.0f   ? LV_SYMBOL_BATTERY_FULL
+                            : pct > 60.0f ? LV_SYMBOL_BATTERY_3
+                            : pct > 35.0f ? LV_SYMBOL_BATTERY_2
+                            : pct > 12.0f ? LV_SYMBOL_BATTERY_1
+                                          : LV_SYMBOL_BATTERY_EMPTY;
+          char buf[24];
+          snprintf(buf, sizeof(buf), "%s %d%%", sym, (int) roundf(pct));
+          lv_label_set_text(l, buf);
+          const sigui::Palette p = sigui::palette(id(dark_mode));
+          sigui::fg(l, pct <= 15.0f ? 0xE53935 : p.clock);
+          lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
+
   - id: apply_brightness
     mode: restart
     then:
@@ -911,6 +943,42 @@ interval:
       - script.execute: refresh_charts
 
 sensor:
+  # The display's own LiPo, read through a 100k/100k divider on GPIO5 (needs the mod, see README).
+  # Below 2.5 V counts as no battery, so unplugging the battery hides the top bar icon.
+  - platform: adc
+    pin: GPIO5
+    id: disp_batt_v
+    name: "Display battery voltage"
+    attenuation: 12db
+    samples: 16
+    update_interval: 5s
+    accuracy_decimals: 2
+    unit_of_measurement: V
+    device_class: voltage
+    entity_category: diagnostic
+    disabled_by_default: true
+    filters:
+      - multiply: 2.0
+      - sliding_window_moving_average:
+          window_size: 4
+          send_every: 1
+    on_value:
+      - script.execute: update_batt_icon
+
+  - platform: template
+    id: disp_batt_pct
+    name: "Display battery"
+    unit_of_measurement: "%"
+    device_class: battery
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    disabled_by_default: true
+    update_interval: 30s
+    lambda: |-
+      if (!${display_battery})
+        return NAN;
+      return sigui::lipo_percent(id(disp_batt_v).state);
+
   - platform: sigen
     sigen_id: sigen_hub
     total_pv_power:
@@ -1325,13 +1393,23 @@ lvgl:
           text_font: montserrat_14
       - label:
           id: lbl_status
-          x: 300
+          x: 232
           y: 5
           width: 110
           text_align: RIGHT
           text: "SEARCHING"
           text_color: 0xFFB000
           text_font: montserrat_14
+      - label:
+          id: lbl_batt
+          x: 348
+          y: 5
+          width: 72
+          text_align: RIGHT
+          text: ""
+          text_color: 0xBDBDBD
+          text_font: montserrat_14
+          hidden: true
       - label:
           id: lbl_clock
           x: 426
