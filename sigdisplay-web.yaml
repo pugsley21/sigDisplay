@@ -1,0 +1,27 @@
+# sigDisplay - web installer build
+#
+# This is the firmware the "Install" button on https://pugsley21.github.io/sigDisplay/ flashes.
+# It is your normal sigdisplay.yaml with the WiFi details taken out: after flashing, the
+# installer asks for your WiFi over USB (Improv), so no credentials are ever baked into a
+# public download. Each board also gets a unique name (sigdisplay-xxxxxx).
+#
+# You don't need this file for a normal install. Use sigdisplay.yaml with your secrets.yaml.
+
+substitutions:
+  web_version: "dev"
+
+packages:
+  sigdisplay: !include sigdisplay.yaml
+
+esphome:
+  name_add_mac_suffix: true
+  project:
+    name: pugsley21.sigdisplay
+    version: ${web_version}
+
+wifi:
+  ssid: !remove
+  password: !remove
+
+# WiFi setup over USB straight after flashing
+improv_serial:

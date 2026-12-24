@@ -1,0 +1,132 @@
+# Builds the web installer firmware for both channels and publishes the install page to
+# GitHub Pages (https://pugsley21.github.io/sigDisplay/).
+#
+#   stable = the main branch
+#   beta   = the beta branch
+#
+# The firmware is built from sigdisplay-web.yaml, which has no WiFi credentials in it.
+# The installer asks for WiFi over USB after flashing.
+
+name: Web installer
+
+on:
+  push:
+    branches: [main, beta]
+    paths:
+      - sigdisplay.yaml
+      - sigdisplay-web.yaml
+      - sigdisplay_ui.h
+      - components/**
+      - web/**
+      - images/**
+      - .github/workflows/web-installer.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-installer
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: stable
+            ref: main
+          - channel: beta
+            ref: beta
+    steps:
+      - name: Check out ${{ matrix.ref }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+
+      - name: Check out the installer files
+        uses: actions/checkout@v7
+        with:
+          path: installer
+
+      - name: Prepare the build
+        id: prep
+        run: |
+          # Same web build file for both channels
+          cp installer/sigdisplay-web.yaml sigdisplay-web.yaml
+          # sigdisplay.yaml reads these, but the web build removes them again,
+          # so nothing here ends up in the firmware
+          printf 'wifi_ssid: "unused"\nwifi_password: "unused-in-web-build"\n' > secrets.yaml
+          version=$(git describe --tags --always)
+          echo "version=${version#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the firmware
+        id: esphome
+        uses: esphome/build-action@v8.2.0
+        with:
+          yaml-file: sigdisplay-web.yaml
+          version: 2026.12.2
+          complete-manifest: true
+          substitutions: |
+            web_version=${{ steps.prep.outputs.version }}
+
+      - name: Collect the output
+        run: |
+          mkdir -p "out/${{ matrix.channel }}"
+          cp -r "${{ steps.esphome.outputs.name }}"/. "out/${{ matrix.channel }}/"
+          rm -f "out/${{ matrix.channel }}"/*.elf
+          echo "${{ steps.prep.outputs.version }}" > "out/${{ matrix.channel }}/version.txt"
+          ls -la "out/${{ matrix.channel }}"
+
+      - name: Upload the firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.channel }}
+          path: out
+          retention-days: 7
+
+  deploy:
+    name: Publish the install page
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the install page
+        uses: actions/checkout@v7
+
+      - name: Download the firmware
+        uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: site
+          merge-multiple: true
+
+      - name: Add the install page
+        run: |
+          cp -r web/. site/
+          mkdir -p site/images
+          cp images/preview.png images/wifi-setup.png site/images/
+          find site -type f | sort
+
+      - name: Set up Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v5

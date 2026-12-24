@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sigDisplay - install from your browser</title>
+  <meta name="description" content="Flash sigDisplay onto a Guition JC4827W543C straight from your browser.">
+  <script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --bg: #0b0b0b; --panel: #151515; --line: #2a2a2a; --text: #e6e6e6; --muted: #9a9a9a;
+      --accent: #ffb000; --beta: #ba68c8;
+      --esp-tools-button-color: #ffb000;
+      --esp-tools-button-text-color: #111;
+      --esp-tools-button-border-radius: 8px;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 40px 20px 60px; }
+    h1 { font-size: 34px; margin: 0 0 4px; letter-spacing: -0.5px; }
+    h1 span { color: var(--accent); }
+    h2 { font-size: 20px; margin: 36px 0 10px; }
+    p, li { color: var(--text); }
+    .lead { color: var(--muted); margin: 0 0 24px; }
+    .shot { width: 100%; border-radius: 10px; border: 1px solid var(--line); display: block; }
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+    .card h3 { margin: 0 0 2px; font-size: 18px; }
+    .card .ver { color: var(--muted); font-size: 14px; margin: 0 0 12px; font-family: ui-monospace, Consolas, monospace; }
+    .card p { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
+    .card.beta { --esp-tools-button-color: #ba68c8; }
+    .card.beta h3 { color: var(--beta); }
+    .note { background: var(--panel); border-left: 3px solid var(--accent); padding: 12px 16px; border-radius: 0; color: var(--muted); font-size: 15px; }
+    .warn { color: #ff8a65; }
+    ol, ul { padding-left: 22px; }
+    li { margin: 4px 0; }
+    a { color: var(--accent); }
+    code { background: #222; padding: 1px 6px; border-radius: 4px; font-size: 14px; }
+    footer { margin-top: 48px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); padding-top: 16px; }
+    @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>sig<span>Display</span></h1>
+  <p class="lead">A live solar, battery and grid display for Sigenergy systems, on a 4.3" Guition ESP32 screen. Install it straight from this page.</p>
+
+  <img class="shot" src="images/preview.png" alt="sigDisplay live power flow screen">
+
+  <h2>Install</h2>
+  <p>You need a <strong>Guition JC4827W543C</strong> (the capacitive touch version), a USB-C cable that carries data, and <strong>Chrome or Edge on a computer</strong>. Other browsers, and phones, can't talk to USB devices.</p>
+
+  <div class="cards">
+    <div class="card">
+      <h3>Stable</h3>
+      <p class="ver" id="ver-stable">checking version...</p>
+      <p>The tested release. Pick this one unless you want the newest features.</p>
+      <esp-web-install-button manifest="stable/manifest.json">
+        <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="warn">This page has to be opened over https.</span>
+      </esp-web-install-button>
+    </div>
+    <div class="card beta">
+      <h3>Beta</h3>
+      <p class="ver" id="ver-beta">checking version...</p>
+      <p>New features still being tested, such as EV chargers and the settings screen. May have rough edges.</p>
+      <esp-web-install-button manifest="beta/manifest.json">
+        <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="warn">This page has to be opened over https.</span>
+      </esp-web-install-button>
+    </div>
+  </div>
+
+  <h2>How it goes</h2>
+  <ol>
+    <li>Plug the display into your computer with the USB-C cable.</li>
+    <li>Click <strong>Install</strong> on the version you want, then pick the board's port from the list (usually "USB JTAG/serial debug unit").</li>
+    <li>On a first install, let it erase the board. It takes a couple of minutes to flash.</li>
+    <li>When it asks, choose your WiFi network and enter the password. It goes straight to the display over USB and is never stored anywhere else.</li>
+    <li>The display finds your Sigenergy gateway on its own. In Home Assistant it shows up under <strong>Settings, Devices &amp; services</strong> as a new ESPHome device, ready to add.</li>
+  </ol>
+
+  <p class="note">No port in the list? Hold the <strong>BOOT</strong> button on the back of the board while you plug the cable in, then click Install again. If WiFi setup doesn't appear after flashing, the display starts its own WiFi hotspot after a minute or so, named after the display (<code>sigdisplay-</code> and six characters): join it from your phone and enter your WiFi there.</p>
+
+  <h2>Updating</h2>
+  <ul>
+    <li><strong>From this page:</strong> plug in, click Install, and choose not to erase. Your history and settings stay.</li>
+    <li><strong>Over WiFi:</strong> if you've adopted it into the ESPHome add-on in Home Assistant, updates there work as normal.</li>
+    <li><strong>Switching stable and beta:</strong> install the other one without erasing. Going from beta back to stable, the history starts fresh.</li>
+  </ul>
+
+  <h2>Building it yourself</h2>
+  <p>Everything is on <a href="https://github.com/pugsley21/sigDisplay">GitHub</a>, including how to build and install it from the ESPHome add-on with your own settings.</p>
+
+  <footer>sigDisplay by pugsley21. Not affiliated with Sigenergy or Guition. Flashing uses <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.</footer>
+</main>
+<script>
+  for (const ch of ["stable", "beta"]) {
+    fetch(ch + "/version.txt", { cache: "no-store" })
+      .then(r => r.ok ? r.text() : Promise.reject())
+      .then(v => { document.getElementById("ver-" + ch).textContent = "v" + v.trim(); })
+      .catch(() => { document.getElementById("ver-" + ch).textContent = "not built yet"; });
+  }
+</script>
+</body>
+</html>
