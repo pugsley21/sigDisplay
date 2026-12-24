@@ -126,7 +126,7 @@ font:
 
 sigen:
   id: sigen_hub
-  # host: 10.0.0.XX         # optional - leave commented out to auto-discover
+  # host: 192.168.0.XX        # optional - leave commented out to auto-discover
   port: 502
   unit_id: 247
   update_interval: 2s
