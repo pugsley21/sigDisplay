@@ -17,15 +17,17 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 - **Battery time remaining** while discharging, and **time to full** while charging
 - **Battery and inverter temperatures** on the live screen, turning orange if they run hot
 - **Night dimming** - the screen dims (or turns off) overnight, and a tap brings it back for 30 seconds
-- **On-screen settings** - hold anywhere for theme, night dimming, screen mode and WiFi details, no Home Assistant needed
+- **On-screen settings** - hold anywhere for theme, night dimming and brightness, screen mode, car display and WiFi details, no Home Assistant needed
 - **Change WiFi from the screen** - scan a QR code with your phone and pick the new network, no typing on the display
-- **Four history screens** - Power today, Solar today, Battery today and Last 7 days
+- **History screens** - Power today, Solar today, Battery today and Last 7 days, plus Car today with an EV charger
 - **Dark and light themes**, remembered across restarts
 - **EV charger support (beta)** - Sigenergy AC (EVAC) and DC chargers are found automatically and appear on the live screen and in the history, with nothing to configure. See [EV chargers (beta)](#ev-chargers-beta)
 - **Off-grid banner** - the top bar turns red with OFF GRID during a power cut
 - **Auto-discovery** - finds the Sigenergy system on your network by itself and remembers it
-- **Home Assistant integration** - around 30 sensors plus settings for theme, screen mode and cycle interval
+- **Home Assistant integration** - every reading as a sensor, and every on-screen setting as a control
+- **Install from your browser** - one click from [the install page](https://pugsley21.github.io/sigDisplay/), with WiFi set up over USB
 - **Over-the-air updates** after the first flash
+- **Battery level (optional)** - a battery icon next to the clock if you run the display from its own LiPo, with a small [two-resistor mod](#battery-level-optional-mod)
 
 ## Screens
 
@@ -46,6 +48,8 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 
 - **Tap** anywhere to go to the next screen: LIVE, POWER TODAY, SOLAR TODAY, BATTERY TODAY, CAR TODAY (only with an EV charger), LAST 7 DAYS, then back to LIVE.
 - **Long press** (hold for about a second) to open **Settings**. It opens **when you let go**, not while you are still holding. Hold again, or tap DONE, to close it. It also closes by itself after a minute without a touch.
+
+The top bar shows the current screen and the time, **NO LINK** if the display has lost contact with the Sigenergy system, and **OFF GRID** in red during a power cut. With the optional battery mod, the display's own battery level appears next to the clock.
 
 ### Settings
 
@@ -77,13 +81,11 @@ The display keeps its current connection while you do this. If nothing happens w
 
 If the display cannot find its WiFi at all (for example after moving house), it starts a setup hotspot named after the device by itself after a minute, as ESPHome devices always do.
 
-The top bar shows the current screen, the time, and **NO LINK** if the display has lost contact with the Sigenergy system.
-
 ### Night dimming
 
 Between **NIGHT FROM** and **NIGHT TO** (22:00 to 06:00 by default), the backlight fades down to the **NIGHT LEVEL**, and back up to the **DAY LEVEL** in the morning. Set NIGHT LEVEL to 0% to turn the screen off overnight, or switch **DIMMING** off to keep the day level all the time. Change them on the [settings page](#settings) (hold anywhere on the screen) or in Home Assistant, where they are called Night dimming, Night starts, Night ends, Day brightness and Night brightness.
 
-While the screen is dimmed, the first tap only wakes it: it goes back to full brightness for 30 seconds without changing screens. Taps while it is awake work as normal and keep it awake. If you change the backlight yourself from Home Assistant, your setting stays until the next change between day and night.
+While the screen is dimmed, the first tap only wakes it: it goes back to the day level for 30 seconds without changing screens. Taps while it is awake work as normal and keep it awake. If you change the backlight yourself from Home Assistant, your setting stays until the next change between day and night.
 
 ### Temperatures
 
@@ -128,17 +130,20 @@ The board comes in three versions. Choose the **C** (capacitive touch) option. T
 The board can run from a single-cell LiPo plugged into the P6 BAT socket, charged over USB-C by the on-board IP5306 chip. That chip can't tell the ESP32 anything, so to show the battery level in the top bar (next to the clock) the battery voltage has to be wired to a spare analog pin. Two resistors do it:
 
 ```
-battery red lead (BAT+) ---[100k]---+--- IO5 (on the P2 connector)
-                                    |
-                                  [100k]
-                                    |
-                               GND (on P4 or P5)
+battery red lead (BAT+) ---[R1 100k]---+--------+--- IO5 (P2 pin 4)
+                                       |        |
+                                   [R2 100k]  [C1 100nF, optional]
+                                       |        |
+                                       +--------+--- GND (P5 or P4 pin 1)
 ```
 
-- Use two 100 kOhm resistors (1% if you have them). An optional 100 nF capacitor from IO5 to GND steadies the reading.
-- Take BAT+ from the battery's own red lead (a small splice), not from the board. That way unplugging the battery drops the reading to 0 V and the icon hides. On the board side, the charger holds about 4.2 V on the BAT pad even with no battery fitted, so the display would show a full battery that isn't there.
+- Use two 100 kOhm resistors (1% if you have them). The optional 100 nF ceramic capacitor (marked 104, either way round) steadies the reading.
+- The pin numbers are printed on the board next to each connector: on P2, IO5 is the pin furthest from the dot; on P4 and P5, GND is the pin next to the dot.
+- Put R1 right at the splice on the battery lead, so a long wire that rubs through can't short the battery. R2 and C1 go at the board end, near the plugs.
+- Take BAT+ from the battery's own red lead (a small splice), not from the board. That way unplugging the battery drops the reading to 0 V and the icon hides. On the board side, the charger can hold about 4.2 V on the BAT pad even with no battery fitted, so the display could show a full battery that isn't there.
 - A JST 1.25 mm 4-pin lead plugged into P2 and a 4-pin lead into P4 or P5 means nothing has to be soldered to the board itself.
 - The divider draws about 20 uA, nothing next to the display's own draw.
+- Before turning it on, measure P2 pin 4 against GND with the battery plugged in: it should read about half the battery voltage (roughly 1.9 to 2.1 V on a charged cell).
 
 Then turn it on at the top of `sigdisplay.yaml` and install again:
 
@@ -149,20 +154,23 @@ substitutions:
 
 The icon only shows while a battery is connected, and turns red at 15%. The percentage is approximate (it comes from the voltage) and reads high while charging. Home Assistant also gets **Display battery** and **Display battery voltage** sensors (disabled by default, under Diagnostic).
 
-Check the battery plug's polarity with a multimeter before plugging it in: the + pin must land on BAT+ on the board. Many LiPos come with the plug wired the other way round.
+Check the battery plug's polarity with a multimeter before plugging it in: the + pin must land on BAT+ on the board. Many LiPos come with the plug wired the other way round. If yours is, lift each wire's latch tab in the plug with a pin and swap the two wires over.
+
+**Running on battery:** use a single-cell 3.7 V LiPo of 3000 mAh or more (the board charges at about 2 A) with a protection circuit and a JST 1.25 mm 2-pin plug. A short press of the **SW1** button starts the display from the battery, as does plugging in USB. Once running it stays on through unplugging USB, until the battery runs flat; SW1 can't switch it off on this board, so unplug the battery to turn it off.
 
 ## Requirements
 
 - A Sigenergy system (SigenStor, Sigen Hybrid or similar) with the **Modbus TCP server enabled**. In the mySigen app: System > System Settings > Modbus TCP Server Settings. If the option is missing, your installer may need to turn it on.
 - The display and the Sigenergy system on the **same network / subnet** for auto-discovery. If they are on different VLANs, set `host:` manually (see below).
 - 2.4 GHz WiFi.
-- ESPHome 2026.11 or newer (tested on 2026.11.3), for example the ESPHome Builder add-on in Home Assistant.
+- For the browser install: Chrome or Edge on a computer, and a USB-C cable that carries data.
+- For a manual install: ESPHome 2026.11 or newer (tested on 2026.11.3 and 2026.12.2), for example the ESPHome Builder add-on in Home Assistant.
 
 ## Installation
 
 ### The easy way: from your browser
 
-Go to **https://pugsley21.github.io/sigDisplay/** in Chrome or Edge on a computer, plug the display in with a USB-C data cable and click **Install** (stable or beta). After flashing it asks for your WiFi over USB, then finds your Sigenergy gateway on its own and shows up in Home Assistant as a new ESPHome device.
+Go to **https://pugsley21.github.io/sigDisplay/** in Chrome or Edge on a computer, plug the display in with a USB-C data cable and click **Install stable** (or **Install beta** to help test new features). After flashing it asks for your WiFi over USB, then finds your Sigenergy gateway on its own and shows up in Home Assistant as a new ESPHome device.
 
 The browser firmware has no WiFi details or other settings baked in (it is built from `sigdisplay-web.yaml`), and each board gets a unique name like `sigdisplay-a1b2c3`. Optional extras that need hardware changes, such as the battery level mod, are off in it. To turn those on or change anything else, use the manual install below.
 
@@ -193,6 +201,7 @@ Use a [release](https://github.com/pugsley21/sigDisplay/releases) rather than th
 3. **Set your time zone** in the `time:` section of `sigdisplay.yaml` (it defaults to `Australia/Adelaide`). This matters for the history screens, which roll over at local midnight.
 
 4. **First flash over USB.** Either:
+   - Use [the install page](https://pugsley21.github.io/sigDisplay/) to put sigDisplay on it with WiFi set up, then adopt it in ESPHome Builder and install your own `sigdisplay.yaml` wirelessly, or
    - Open https://web.esphome.io, connect the board, click **Prepare for first use**, set up WiFi, then adopt it in ESPHome Builder and install `sigdisplay.yaml` wirelessly, or
    - In ESPHome Builder choose **Install > Manual download > Factory format**, then flash the `.bin` from https://web.esphome.io.
 
@@ -297,6 +306,7 @@ sigDisplay supports Sigenergy's own chargers: the **AC charger (EVAC)** and the 
 - **`components/sigen/`** is a small Modbus TCP client written for ESPHome's ESP-IDF framework. It runs in its own FreeRTOS task, reads the Sigenergy plant registers in a handful of block reads every couple of seconds, and publishes them as ESPHome sensors.
 - **`sigdisplay_ui.h`** holds the screen logic: the dark/light palettes, the energy history (integrated from live power readings into hourly buckets, saved to flash), the bar charts and the battery time estimate.
 - **`sigdisplay.yaml`** lays out the screens with ESPHome's LVGL integration and wires everything together.
+- **`sigdisplay-web.yaml`**, **`web/`** and **`.github/workflows/web-installer.yml`** make the browser installer: on every change to `main` or `beta`, GitHub Actions builds the firmware without any WiFi details and publishes it with the install page to GitHub Pages.
 
 Battery power is calculated as solar + grid - total load (minus any DC charger, which draws from the inverter's DC side), rather than read from the raw ESS power register, because the raw figure includes the system's own consumption and reads higher than the mySigen app. Battery time remaining is energy left above the discharge cut-off divided by the average home draw over the last five minutes; time to full uses the average charge rate.
 
