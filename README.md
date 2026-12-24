@@ -81,7 +81,7 @@ The top bar shows the current screen, the time, and **NO LINK** if the display h
 
 ### Night dimming
 
-Between **Night starts** and **Night ends** (22:00 to 06:00 unless you change them in Home Assistant), the backlight fades down to the **Night brightness** level. Set it to 0% to turn the screen off overnight.
+Between **NIGHT FROM** and **NIGHT TO** (22:00 to 06:00 by default), the backlight fades down to the **NIGHT LEVEL**, and back up to the **DAY LEVEL** in the morning. Set NIGHT LEVEL to 0% to turn the screen off overnight, or switch **DIMMING** off to keep the day level all the time. Change them on the [settings page](#settings) (hold anywhere on the screen) or in Home Assistant, where they are called Night dimming, Night starts, Night ends, Day brightness and Night brightness.
 
 While the screen is dimmed, the first tap only wakes it: it goes back to full brightness for 30 seconds without changing screens. Taps while it is awake work as normal and keep it awake. If you change the backlight yourself from Home Assistant, your setting stays until the next change between day and night.
 

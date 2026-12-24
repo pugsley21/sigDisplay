@@ -32,8 +32,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub Pages only accepts deploys from main and beta, not from a release tag, so a
+  # published release starts a normal run on main instead (which now has the new tag).
+  rebuild-from-main:
+    name: Rebuild from main for the release
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the web installer on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run web-installer.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   build:
     name: Build ${{ matrix.channel }}
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -63,7 +78,12 @@ jobs:
           # sigdisplay.yaml reads these, but the web build removes them again,
           # so nothing here ends up in the firmware
           printf 'wifi_ssid: "unused"\nwifi_password: "unused-in-web-build"\n' > secrets.yaml
-          version=$(git describe --tags --always)
+          # Stable shows the release it is built on, beta shows the exact commit
+          if [ "${{ matrix.channel }}" = "stable" ]; then
+            version=$(git describe --tags --abbrev=0 --exclude '*-beta*' 2>/dev/null || git describe --tags --always)
+          else
+            version=$(git describe --tags --always)
+          fi
           echo "version=${version#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build the firmware
