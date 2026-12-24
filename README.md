@@ -1,7 +1,5 @@
 # sigDisplay
 
-> **You are looking at the `beta` branch (v1.1.0-beta).** It adds EV charger support with a Car today screen, battery and inverter temperatures, night dimming, an on-screen settings page and WiFi changes by QR code, and has not been tested on every system yet. For the stable version, use the [latest release](https://github.com/pugsley21/sigDisplay/releases/latest) or the [`main` branch](https://github.com/pugsley21/sigDisplay/tree/main).
-
 A live solar, battery, grid and home energy display for **Sigenergy** systems, built with [ESPHome](https://esphome.io) on a cheap 4.3" ESP32-S3 touchscreen.
 
 It talks to the Sigenergy system directly over **Modbus TCP** on your local network. No cloud, no app, no account, and it keeps working when the internet is down. Home Assistant is optional: the display runs standalone, and if you do have HA, every reading and setting also shows up there.
@@ -289,7 +287,7 @@ sigDisplay supports Sigenergy's own chargers: the **AC charger (EVAC)** and the 
 2. While the car is charging, the `EV check:` line that appears once a minute. It shows the raw total load, general load, charger power, solar and grid figures, which confirm whether the home figure is right.
 3. A photo of the live screen at the same time, and what the mySigen app shows for home and car.
 
-**Trying the beta:** download the files from the [latest pre-release](https://github.com/pugsley21/sigDisplay/releases) and replace all of them (`sigdisplay.yaml`, `sigdisplay_ui.h` and `components/`), because the new screens and the new component go together. Your history carries over. To go back, install the v1.0.0 files again (history from the beta will start fresh).
+**Upgrading from v1.0.0:** replace all of the files (`sigdisplay.yaml`, `sigdisplay_ui.h` and `components/`), because the new screens and the new component go together. Your history carries over. To go back, install the v1.0.0 files again (history from the newer version will start fresh).
 
 **Charger not found?** Set `ac_charger_device_id` (or `dc_charger_device_id`) under `sigen:` to the device ID your installer used. The Sigenergy integration for Home Assistant shows it.
 
