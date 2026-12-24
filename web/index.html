@@ -29,7 +29,10 @@
     .card h3 { margin: 0 0 2px; font-size: 18px; }
     .card .ver { color: var(--muted); font-size: 14px; margin: 0 0 12px; font-family: ui-monospace, Consolas, monospace; }
     .card p { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
-    .card.beta { --esp-tools-button-color: #ba68c8; }
+    .go { background: var(--accent); color: #111; border: 0; border-radius: 8px; padding: 10px 22px;
+      font: 600 15px system-ui, sans-serif; cursor: pointer; }
+    .go:hover { filter: brightness(1.1); }
+    .card.beta .go { background: var(--beta); color: #fff; }
     .card.beta h3 { color: var(--beta); }
     .note { background: var(--panel); border-left: 3px solid var(--accent); padding: 12px 16px; border-radius: 0; color: var(--muted); font-size: 15px; }
     .warn { color: #ff8a65; }
@@ -46,9 +49,7 @@
   <h1>sig<span>Display</span></h1>
   <p class="lead">A live solar, battery and grid display for Sigenergy systems, on a 4.3" Guition ESP32 screen. Install it straight from this page.</p>
 
-  <img class="shot" src="images/preview.png" alt="sigDisplay live power flow screen">
-
-  <h2>Install</h2>
+  <h2 style="margin-top:8px">Install</h2>
   <p>You need a <strong>Guition JC4827W543C</strong> (the capacitive touch version), a USB-C cable that carries data, and <strong>Chrome or Edge on a computer</strong>. Other browsers, and phones, can't talk to USB devices.</p>
 
   <div class="cards">
@@ -57,6 +58,7 @@
       <p class="ver" id="ver-stable">checking version...</p>
       <p>The tested release. Pick this one unless you want the newest features.</p>
       <esp-web-install-button manifest="stable/manifest.json">
+        <button slot="activate" class="go">Install stable</button>
         <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
         <span slot="not-allowed" class="warn">This page has to be opened over https.</span>
       </esp-web-install-button>
@@ -66,16 +68,19 @@
       <p class="ver" id="ver-beta">checking version...</p>
       <p>New features still being tested, such as EV chargers and the settings screen. May have rough edges.</p>
       <esp-web-install-button manifest="beta/manifest.json">
+        <button slot="activate" class="go">Install beta</button>
         <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
         <span slot="not-allowed" class="warn">This page has to be opened over https.</span>
       </esp-web-install-button>
     </div>
   </div>
 
+  <img class="shot" src="images/preview.png" alt="sigDisplay live power flow screen" style="margin-top:28px">
+
   <h2>How it goes</h2>
   <ol>
     <li>Plug the display into your computer with the USB-C cable.</li>
-    <li>Click <strong>Install</strong> on the version you want, then pick the board's port from the list (usually "USB JTAG/serial debug unit").</li>
+    <li>Click <strong>Install stable</strong> or <strong>Install beta</strong>, then pick the board's port from the list (usually "USB JTAG/serial debug unit").</li>
     <li>Flashing takes a couple of minutes. Leave the cable plugged in until it says it's done.</li>
     <li>When it asks, choose your WiFi network and enter the password. It goes straight to the display over USB and is never stored anywhere else.</li>
     <li>The display finds your Sigenergy gateway on its own. In Home Assistant it shows up under <strong>Settings, Devices &amp; services</strong> as a new ESPHome device, ready to add.</li>
