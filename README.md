@@ -183,6 +183,7 @@ Use a [release](https://github.com/pugsley21/sigDisplay/releases) rather than th
          sensor.py
          sigen.cpp
          sigen.h
+         text_sensor.py
    ```
 
    Make sure `__init__.py` keeps its double underscores on both sides. If you copy files from Windows, check they have not picked up a hidden `.txt` extension.
@@ -199,13 +200,15 @@ Use a [release](https://github.com/pugsley21/sigDisplay/releases) rather than th
 
 5. After that, all updates go over the air.
 
+**Upgrading from v1.0.0:** replace all of the files (`sigdisplay.yaml`, `sigdisplay_ui.h` and the `components/` folder), because the new screens and the updated component go together. If you changed anything in your old `sigdisplay.yaml` (time zone, for example), make the same change in the new one. Your history carries over. To go back, install the v1.0.0 files again (history from the newer version will start fresh).
+
 ### Optional: pull the `sigen` component straight from GitHub
 
 Instead of copying the `components/` folder, you can let ESPHome download the `sigen` component from this repository, pinned to a release. In `sigdisplay.yaml`, replace the `external_components:` block with:
 
 ```yaml
 external_components:
-  - source: github://pugsley21/sigDisplay@v1.0.0
+  - source: github://pugsley21/sigDisplay@v1.1.0
     components: [sigen]
 ```
 
@@ -286,8 +289,6 @@ sigDisplay supports Sigenergy's own chargers: the **AC charger (EVAC)** and the 
 1. The `[sigen]` lines from the device log just after startup (they show which device IDs were found).
 2. While the car is charging, the `EV check:` line that appears once a minute. It shows the raw total load, general load, charger power, solar and grid figures, which confirm whether the home figure is right.
 3. A photo of the live screen at the same time, and what the mySigen app shows for home and car.
-
-**Upgrading from v1.0.0:** replace all of the files (`sigdisplay.yaml`, `sigdisplay_ui.h` and `components/`), because the new screens and the new component go together. Your history carries over. To go back, install the v1.0.0 files again (history from the newer version will start fresh).
 
 **Charger not found?** Set `ac_charger_device_id` (or `dc_charger_device_id`) under `sigen:` to the device ID your installer used. The Sigenergy integration for Home Assistant shows it.
 

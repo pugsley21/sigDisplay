@@ -56,7 +56,7 @@
     <div class="card">
       <h3>Stable</h3>
       <p class="ver" id="ver-stable">checking version...</p>
-      <p>The tested release. Pick this one unless you want the newest features.</p>
+      <p>The latest release. Pick this one unless you're helping test new features.</p>
       <esp-web-install-button manifest="stable/manifest.json">
         <button slot="activate" class="go">Install stable</button>
         <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
@@ -66,7 +66,7 @@
     <div class="card beta">
       <h3>Beta</h3>
       <p class="ver" id="ver-beta">checking version...</p>
-      <p>New features still being tested, such as EV chargers and the settings screen. May have rough edges.</p>
+      <p>Gets new features first, while they're still being tested, so it may have rough edges. When nothing new is in testing, it's the same as stable.</p>
       <esp-web-install-button manifest="beta/manifest.json">
         <button slot="activate" class="go">Install beta</button>
         <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a computer.</span>
@@ -92,7 +92,7 @@
   <ul>
     <li><strong>From this page:</strong> plug in and click Install again. Your history and settings stay.</li>
     <li><strong>Over WiFi:</strong> if you've adopted it into the ESPHome add-on in Home Assistant, updates there work as normal.</li>
-    <li><strong>Switching stable and beta:</strong> install the other one. Going from beta back to stable, the history starts fresh.</li>
+    <li><strong>Switching stable and beta:</strong> install the other one. Going from a newer beta back to stable can start the history fresh.</li>
   </ul>
 
   <h2>Building it yourself</h2>
@@ -101,12 +101,13 @@
   <footer>sigDisplay by pugsley21. Not affiliated with Sigenergy or Guition. Flashing uses <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.</footer>
 </main>
 <script>
-  for (const ch of ["stable", "beta"]) {
-    fetch(ch + "/version.txt", { cache: "no-store" })
-      .then(r => r.ok ? r.text() : Promise.reject())
-      .then(v => { document.getElementById("ver-" + ch).textContent = "v" + v.trim(); })
-      .catch(() => { document.getElementById("ver-" + ch).textContent = "not built yet"; });
-  }
+  const ver = ch => fetch(ch + "/version.txt", { cache: "no-store" })
+    .then(r => r.ok ? r.text() : Promise.reject()).then(v => v.trim()).catch(() => null);
+  Promise.all([ver("stable"), ver("beta")]).then(([st, be]) => {
+    document.getElementById("ver-stable").textContent = st ? "v" + st : "not built yet";
+    document.getElementById("ver-beta").textContent =
+      !be ? "not built yet" : be === st ? "v" + be + " (same as stable)" : "v" + be;
+  });
 </script>
 </body>
 </html>
