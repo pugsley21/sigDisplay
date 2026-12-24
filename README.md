@@ -6,6 +6,8 @@ A live solar, battery, grid and home energy display for **Sigenergy** systems, b
 
 It talks to the Sigenergy system directly over **Modbus TCP** on your local network. No cloud, no app, no account, and it keeps working when the internet is down. Home Assistant is optional: the display runs standalone, and if you do have HA, every reading and setting also shows up there.
 
+**[Install it from your browser](https://pugsley21.github.io/sigDisplay/)** - plug the display in by USB, click Install, enter your WiFi. No ESPHome setup needed (Chrome or Edge on a computer).
+
 ![sigDisplay live screen](images/preview.png)
 
 *Live screen (rendered preview with sample values). The dots animate along each line in the direction energy is flowing.*
@@ -159,6 +161,14 @@ Check the battery plug's polarity with a multimeter before plugging it in: the +
 - ESPHome 2026.11 or newer (tested on 2026.11.3), for example the ESPHome Builder add-on in Home Assistant.
 
 ## Installation
+
+### The easy way: from your browser
+
+Go to **https://pugsley21.github.io/sigDisplay/** in Chrome or Edge on a computer, plug the display in with a USB-C data cable and click **Install** (stable or beta). After flashing it asks for your WiFi over USB, then finds your Sigenergy gateway on its own and shows up in Home Assistant as a new ESPHome device.
+
+The browser firmware has no WiFi details or other settings baked in (it is built from `sigdisplay-web.yaml`), and each board gets a unique name like `sigdisplay-a1b2c3`. Optional extras that need hardware changes, such as the battery level mod, are off in it. To turn those on or change anything else, use the manual install below.
+
+### Manual install with the ESPHome add-on
 
 Use a [release](https://github.com/pugsley21/sigDisplay/releases) rather than the latest `main` branch: releases are tested on real hardware, while `main` may contain work in progress.
 
