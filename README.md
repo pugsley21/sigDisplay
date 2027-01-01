@@ -27,6 +27,7 @@ It talks to the Sigenergy system directly over **Modbus TCP** on your local netw
 - **Home Assistant integration** - every reading as a sensor, and every on-screen setting as a control
 - **Install from your browser** - one click from [the install page](https://pugsley21.github.io/sigDisplay/), with WiFi set up over USB
 - **Over-the-air updates** after the first flash
+- **3D printed case** - tool-free, with a battery bay and [desk stands](case/) at 15°, 30° and 35°
 - **Battery level (optional)** - a battery icon next to the clock if you run the display from its own LiPo, with a small [two-resistor mod](#battery-level-optional-mod)
 
 ## Screens
@@ -124,6 +125,12 @@ History is saved to the display's flash every 15 minutes and at midnight, so a p
 Buy it from the GUITION Official Store on AliExpress: https://www.aliexpress.com/item/1005006729377800.html
 
 The board comes in three versions. Choose the **C** (capacitive touch) option. The R version has resistive touch and needs a different touch config; the N version has no touch.
+
+### 3D printed case
+
+There's a tool-free printable case in the [`case`](case/) folder: no screws and no supports, with room inside for a LiPo battery and desk stands at 15°, 30° and 35°. The STL files are ready to slice, and the [case README](case/README.md) covers printing and assembly.
+
+![sigDisplay case on its stand](case/renders/on-stand-35.png)
 
 ### Battery level (optional mod)
 
